@@ -546,7 +546,9 @@ bytes and estimated duration at the configured or measured throughput [INI-05, I
 
 **Engine selection [INI-06]:** `onprem-push` by default. `cloud-landing` (phase 2) is eligible when the table is large,
 the format is landing-readable (Parquet/ORC/Avro/LazySimple/JSON; Regex/OpenCSV via native reparse) and policy allows.
-`add_files` (phase 2) applies only when every ADF-01 condition holds and ADF-09 = go.
+`add_files` (phase 2) applies only when every ADF-01 condition holds and ADF-09 = go. The uploader stamps `PARQUET:field_id`
+metadata into Hive-written files while copying them under `write.data.path`, and the registration gate rejects any file
+without ids [ADF-11]: ID-less files commit but Databricks cannot read them (lab 2026-11-02, requirements Appendix C).
 
 **MERGE executor and download budget [D11].** For every MERGE batch the planner estimates what an on-prem MERGE would pull
 down: it joins the batch's key and locality ranges against `<tgt>.files` (per-file bounds and `file_size_in_bytes`, metadata
@@ -1013,6 +1015,8 @@ the lab's source builders) and the Hive 3.1.3 type repro.
 - New tests L-13 … L-17, risks R12 … R14, `cycle_events` columns, §7.5 storage layout, warehouse `CAN USE` for the sync SP.
 - Later the same day: the keyless **apply ladder** (INC-18, R15, L-18): partition replace only when dense or small; file-delta
   append, row-value replace and bucketed hash-diff for sparse changes.
+- 2026-11-02 (lab): ID-less Hive-style Parquet commits through PyIceberg `add_files` but Databricks SQL cannot read it and
+  Iceberg Java reads it by position. §8.4 now requires field-id stamping in the uploader and a gate on registration (ADF-11).
 
 ---
 
