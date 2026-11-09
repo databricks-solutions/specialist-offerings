@@ -1,0 +1,32 @@
+# Merge check for offering changes: the frontmatter is valid and
+# sage/assets.yaml has been regenerated. Both scripts are stdlib-only Python
+# that read files in the repo; no install, no network, no secrets.
+name: Validate offerings
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate offering metadata
+        run: python3 scripts/validate_specs.py
+
+      - name: Check sage/assets.yaml is up to date
+        run: python3 scripts/gen_sage_manifest.py --check
