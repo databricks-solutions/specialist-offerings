@@ -134,15 +134,18 @@ def classify_files(stats: list[FileStat], last: Synced | None) -> tuple[str, lis
     return "partition_replace", []
 
 
-def partition_predicate(keys: list[str], partition_keys: list[str]) -> str:
-    """`k1=v1/k2=v2` names -> Spark SQL predicate; the Hive default partition is IS NULL."""
+def partition_predicate(keys: list[str], partition_keys: list[str], alias: str | None = None) -> str:
+    """`k1=v1/k2=v2` names -> Spark SQL predicate; the Hive default partition is IS NULL. `alias` qualifies the
+    columns (required inside a MERGE, where the staging side has the same column names)."""
+    pre = f"{alias}." if alias else ""
+
     def one(name: str) -> str:
         spec = parse_partition_spec(name)
         if [k.lower() for k in spec] != [k.lower() for k in keys]:
             raise BlockedError(f"partition {name!r} does not match keys {keys}")
         conds = []
         for k, v in spec.items():
-            conds.append(f"{quote(k)} IS NULL" if v is None else f"{quote(k)} = '" + v.replace("\\", "\\\\")
+            conds.append(f"{pre}{quote(k)} IS NULL" if v is None else f"{pre}{quote(k)} = '" + v.replace("\\", "\\\\")
                          .replace("'", "\\'") + "'")
         return "(" + " AND ".join(conds) + ")"
     return " OR ".join(one(p) for p in partition_keys)

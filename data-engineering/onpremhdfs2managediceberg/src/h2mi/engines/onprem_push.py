@@ -134,9 +134,14 @@ class OnPremPush:
         hit = find_tagged(self.spark, plan.target_fq, plan.batch_id)
         observed = observed_pre
         if obs is not None:
-            from ..validate.fingerprints import metrics_from
+            from ..validate.fingerprints import observed as _observed
 
-            observed = metrics_from(obs.get)            # before the post-fence, so a lost lease keeps the metrics
+            observed = _observed(obs)                   # an empty write may not fire it
+            if observed is None:
+                try:
+                    observed = self._recompute(plan, parts, cols)
+                except Exception:  # noqa: BLE001  e.g. SourceChanged: tier M then decides (unverifiable)
+                    observed = None
         if observed_pre is not None:
             df.unpersist()
         try:

@@ -199,17 +199,21 @@ def stage(df, names: Names, batch_id: str, tags: dict[str, str], observe_columns
     from pyspark.sql import functions as F
 
     out = df.withColumn(BATCH, F.lit(batch_id))
-    obs = None
+    metrics = None
     if observe_columns is not None:
-        from ..validate.fingerprints import observe
+        # change sets are small: fingerprint a persisted frame instead of an Observation, which never fires (and
+        # blocks) when Spark skips an empty write, and doubles under a range-distributed write
+        from ..validate.fingerprints import aggregate
 
-        out, obs = observe(out, observe_columns)
-    out.writeTo(names.staging).options(**{k: v for k, v in tags.items() if k.startswith("snapshot-property.")}).append()
-    if obs is not None:
-        from ..validate.fingerprints import metrics_from
-
-        return metrics_from(obs.get)
-    return None
+        out = out.persist()
+        metrics = aggregate(out, observe_columns)
+    try:
+        out.writeTo(names.staging).options(**{k: v for k, v in tags.items()
+                                              if k.startswith("snapshot-property.")}).append()
+    finally:
+        if observe_columns is not None:
+            out.unpersist()
+    return metrics
 
 
 def staged_batches(spark, names: Names) -> set[str]:
@@ -276,13 +280,13 @@ def verify_hashes(runner: SqlRunner, target_fq: str, columns: list[tuple[str, st
     -> {hash: (expected, found)} for the mismatches (empty = verified)."""
     from ..validate.canonical import row_hash_sql
 
-    h = row_hash_sql([(quote(c), t) for c, t in columns])
+    h = row_hash_sql([(f"t.{quote(c)}", t) for c, t in columns])      # alias t: the same scope as the MERGE
     found: dict[int, int] = {}
     keys = sorted(expected)
     for i in range(0, len(keys), chunk):
         ids = ", ".join(str(int(x)) for x in keys[i:i + chunk])
         where = (f"({scope}) AND " if scope else "") + f"{h} IN ({ids})"
-        for r in runner.execute(f"SELECT {h} AS h, count(*) AS n FROM {target_fq} WHERE {where} GROUP BY 1"):
+        for r in runner.execute(f"SELECT {h} AS h, count(*) AS n FROM {target_fq} t WHERE {where} GROUP BY 1"):
             found[int(r[0])] = int(r[1])
     return {k: (v, found.get(k, 0)) for k, v in expected.items() if found.get(k, 0) != v}
 
@@ -291,7 +295,7 @@ def apply_batch(spark, *, names: Names, uc_catalog: str, batch_id: str, tags: di
                 method: str, columns: list[tuple[str, str]], keys: list[str] = (), locality: Locality | None = None,
                 scope_t: str | None = None, executor: str, runners: dict[str, SqlRunner],
                 estimate: dict | None = None, record=None, expected_counts: dict[int, int] | None = None,
-                verify_scope: str | None = None, observe: bool = True) -> MergeResult:
+                verify_scope: str | None = None, observe: bool = True, fence=None) -> MergeResult:
     """Stage (once: a re-run after a crash finds the staging tag and skips it), record the statement, run it on
     `executor`, verify. `names` are the on-prem identifiers (`uc.<schema>.<t>`); DBSQL gets them under `uc_catalog`.
 
@@ -313,14 +317,16 @@ def apply_batch(spark, *, names: Names, uc_catalog: str, batch_id: str, tags: di
                                "partition_replace (overwrite by partition) on PARTITIONED BY targets")
     assert_single_batch(spark, names, batch_id)
     observed = None
+    fence = fence or (lambda: None)                   # OPS-03: the lease is checked before every write
     if find_tagged(spark, names.staging, batch_id) is None:
         staged_cols = list(columns) + [(CHANGE, "string"), (ROW_HASH, "bigint")]
+        fence()
         observed = stage(rows, names, batch_id, tags, staged_cols if observe else None)
         spark.sql(f"REFRESH TABLE {names.staging}")
     hit = find_tagged(spark, names.staging, batch_id)
     if hit is None:
         raise BlockedError(f"{names.staging}: staging commit for batch {batch_id} not found after the append")
-    if observe and observed is None:                   # re-run after a crash: fingerprint the same (pinned) rows
+    if observe and observed is None and rows is not None:   # re-run after a crash: fingerprint the same rows
         from ..validate.fingerprints import aggregate
 
         observed = aggregate(rows, list(columns) + [(CHANGE, "string"), (ROW_HASH, "bigint")])
@@ -344,6 +350,7 @@ def apply_batch(spark, *, names: Names, uc_catalog: str, batch_id: str, tags: di
                       observed)
     if record is not None:
         record(res.details())
+    fence()
     runners[executor].execute(sql)
     spark.sql(f"REFRESH TABLE {names.target}")
     post = current_snapshot(spark, names.target)

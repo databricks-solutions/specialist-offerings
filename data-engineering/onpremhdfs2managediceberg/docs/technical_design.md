@@ -1038,6 +1038,14 @@ the lab's source builders) and the Hive 3.1.3 type repro.
   range distribution is fingerprinted from a persisted frame (Spark's sampling job would double an Observation);
   observation names are unique; a lost observation is recomputed from the pinned source read, never skipped; the
   decision is written before its validation event and the L2 queue is by status.
+- §8.7 cycle engine (WP7, `sync.cycle`): every batch's full plan (pinned file list / snapshot range / slice / merge
+  inputs) is stored with PLANNED and is what reconcile rebuilds from; a tier-M recompute that cannot reproduce the
+  rows (source changed or expired since the crash) ends the cycle FAILED(unverifiable) -> restore, never stuck in
+  COMMITTED; a batch that nets out to no change is a no-op cycle (VALIDATED + VERIFIED without a commit); MERGE-family
+  batches get their scoped L2 right after the MERGE (VERIFIED), then staging is cleared; the historical load records
+  its slice plan with the first slice and resumes exactly that plan, then marks completion with an empty cycle;
+  the MERGE path, ALTERs, staging clears and auto-restore are fenced like writes; `--dry-run` is read-only (no
+  replay, no lease, no events); the lease is taken after every service is built and always released.
 - §8.10 the restore point is the highest VERIFIED cycle **below the lowest post-commit FAILED cycle** (a later cycle
   that verified its own files does not make the target good); DESCRIBE HISTORY is required before RESTORE;
   `target_version` comes from `metadata_log_entries` at COMMITTED (`commit_version`).

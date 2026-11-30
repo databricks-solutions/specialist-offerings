@@ -82,6 +82,25 @@ def observe(df, columns: list[tuple[str, str]], name: str | None = None):
     return df.observe(obs, *observation_exprs(columns)), obs
 
 
+def observed(obs, timeout_s: float = 60.0) -> Metrics | None:
+    """The Observation's metrics, or None if they never arrive (Spark skips executing an empty plan: `Observation.get`
+    would block forever, with the lease keeper still heartbeating). The caller recomputes on None."""
+    import threading
+
+    box: dict = {}
+
+    def get():
+        try:
+            box["v"] = obs.get
+        except Exception as e:  # noqa: BLE001
+            box["e"] = e
+
+    t = threading.Thread(target=get, daemon=True)
+    t.start()
+    t.join(timeout_s)
+    return metrics_from(box["v"]) if "v" in box else None
+
+
 def metrics_from(values: dict) -> Metrics:
     m = Metrics(int(values.get("rows") or 0), values.get("hash_sum"))
     for k, v in values.items():

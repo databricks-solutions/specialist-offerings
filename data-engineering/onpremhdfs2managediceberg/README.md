@@ -12,7 +12,7 @@ It runs on-prem as a PySpark application (`spark-submit` on YARN), talks to Data
 | [`docs/process_flow.md`](docs/process_flow.md) | mermaid views: table lifecycle, one sync cycle, apply-method ladder, cycle states, reconciliation, what crosses the network |
 | [`docs/implementation_plan.md`](docs/implementation_plan.md) | work packages WP1-WP10 with IDs closed, acceptance tests, estimates, two-engineer schedule, milestones M1-M4, the customer decisions needed |
 
-## Status: WP1 – WP6 (v0.1.0.dev0)
+## Status: WP1 – WP7 (v0.1.0.dev0)
 
 The repository holds the design, the package laid out as design §4.1, and the modules below. Placeholders cite the
 design section in their docstring. Progress per work package: [`docs/implementation_plan.md`](docs/implementation_plan.md) §1.
@@ -34,7 +34,8 @@ design section in their docstring. Progress per work package: [`docs/implementat
 | **State store** `h2mi_ctl`: event schemas, HDFS spool + one append per table per run, crash replay (exactly once), derived cycle state / watermark / restore point, partition state for hive-partition; **leases** (atomic create, setTimes heartbeat, stale takeover, fence); **UC mirror** (idempotent, never fails a cycle); control-table maintenance; run context | implemented, unit + local-Spark integration tested; 🔵 L-8 / L-9 on the rig | `h2mi.state`, `h2mi.audit.run_context` |
 | **MERGE modes**: iceberg-upsert (changelog → net per key), iceberg-mor (touched partitions → keyed / keyless snapshot-diff), Hive bucketed hash-diff; tagged staging, upsert / row-value replace / slice replace statements (same SQL on DBSQL and on-prem), executor routing from `<tgt>.files` metadata, reconcile re-MERGE | implemented, unit + local-Spark integration tested (on-prem executor standing in for the warehouse); 🔵 Statement-API run, L-13 / L-15 on the rig | `h2mi.sync.staging`, `h2mi.sync.iceberg_upsert`, `h2mi.sync.iceberg_mor`, `h2mi.sync.hash_diff`, `h2mi.planner.executor` |
 | **Validation**: one-pass source fingerprint (`observe`), tier M from commit metadata (gates VALIDATED), L2 scoped to the commit's files / changed keys / scope (VERIFIED), L2-full per partition, drill-down to buckets and keys, rotating L2 sample; **restore** to the last VERIFIED cycle (RESTORE via the Statement API, voids later cycles) | implemented, unit + local-Spark integration tested; 🔵 L-3 (hash equality OSS Spark vs DBSQL) on a UC sandbox | `h2mi.validate`, `h2mi.dbx.restore` |
-| Jobs (phase 2), `load` / `sync` / `validate` / `restore` / `status` / `mirror` CLI and the cycle orchestration | **placeholders** (WP7) | see docstrings |
+| **Cycle engine + CLI**: `load`, `sync`, `backfill`, `reconcile`, `validate`, `restore`, `status`, `mirror`, `state maintain`, `doctor`; reconcile from durable state (kill-anywhere safe), spec guard + additive drift ALTER, historical resume per slice, staging cleared after VALIDATED, one JSON result per run, `--dry-run` previews | implemented; chaos-tested on local Spark (kill at every transition); 🔵 the live wiring (`runtime.open_table`) on the rig | `h2mi.sync.cycle`, `h2mi.runtime`, `h2mi.doctor`, `h2mi.cli` |
+| Observability (dashboards, alerts, runbook), packaging, phase 2 (`cloud-landing`, jobs) | **placeholders** (WP8, WP9, phase 2) | see docstrings |
 
 ## Quickstart
 
@@ -56,6 +57,11 @@ h2mi bridge    --env <env.yaml> --table <table.yaml> --inventory out/inventory  
 h2mi ddl plan  --env <env.yaml> --table <tables/*.yaml> --inventory out/inventory --out out/ddl   # diff, dry-run
 h2mi ddl apply --env <env.yaml> --table <tables/*.yaml> --inventory out/inventory     # DRIFT is refused (exit 4)
 h2mi ddl apply --env <env.yaml> --table <table.yaml> --from-source                    # INC-13 change-pipeline hook
+h2mi doctor    --env <env.yaml> --table <tables/*.yaml>                               # preflight before first use
+h2mi load      --env <env.yaml> --table <table.yaml>                                  # historical (resumable)
+h2mi sync      --env <env.yaml> --table <tables/*.yaml> [--dry-run]                   # the scheduled command
+h2mi validate  --env <env.yaml> --table <tables/*.yaml>                               # asynchronous scoped L2
+h2mi status    --env <env.yaml> --table <tables/*.yaml>
 ```
 
 `conf/examples/` shows both layers of configuration (design §6). Copy them, replace the `<placeholders>`, and keep

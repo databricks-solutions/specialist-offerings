@@ -122,7 +122,9 @@ def plan_historical(sql: Sql, fq: str, identity_cols: list[str], snapshot_id: in
             return whole
         key = tuple(part.get(c) for c in identity_cols)
         groups[key] = groups.get(key, 0) + int(r["b"] or 0)
-    keyed = {f"p{i}": (dict(zip(identity_cols, k, strict=True)), b) for i, (k, b) in enumerate(groups.items())}
+    # deterministic: sorted by the identity values (metadata rows come in no particular order)
+    ordered = sorted(groups.items(), key=lambda kv: tuple((v is None, str(v)) for v in kv[0]))
+    keyed = {f"p{i}": (dict(zip(identity_cols, k, strict=True)), b) for i, (k, b) in enumerate(ordered)}
     out = []
     for names in pack([(k, v[1]) for k, v in keyed.items()], target_bytes):
         vals = [keyed[n][0] for n in names]
