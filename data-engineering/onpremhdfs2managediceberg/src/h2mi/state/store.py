@@ -133,8 +133,19 @@ def watermark(states: dict[int, CycleState]) -> CycleState | None:
     return max(good, key=lambda c: c.cycle_id) if good else None
 
 
+def lowest_failed(states: dict[int, CycleState]) -> int | None:
+    """The lowest non-voided cycle that FAILED after committing (it has a target snapshot): corruption may be in the
+    target from there on."""
+    bad = [c.cycle_id for c in states.values() if c.status == "FAILED" and not c.voided
+           and c.target_snapshot_id is not None]
+    return min(bad) if bad else None
+
+
 def verified(states: dict[int, CycleState]) -> CycleState | None:
-    v = [c for c in states.values() if c.status == "VERIFIED" and not c.voided]
+    """The RESTORE point: the highest VERIFIED cycle BELOW the lowest post-commit FAILED one (a later cycle that
+    verified its own files does not make the target good again)."""
+    cap = lowest_failed(states)
+    v = [c for c in states.values() if c.status == "VERIFIED" and not c.voided and (cap is None or c.cycle_id < cap)]
     return max(v, key=lambda c: c.cycle_id) if v else None
 
 

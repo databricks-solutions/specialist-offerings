@@ -22,19 +22,22 @@ from .staging import CHANGE, DEL, INS, ROW_HASH, SqlRunner
 BUCKETS = 4096
 
 
-def digest_sql(fq: str, columns: list[tuple[str, str]], scope: str | None, buckets: int = BUCKETS) -> str:
-    h = row_hash_sql([(quote(c), t) for c, t in columns])
+def digest_sql(fq: str, columns: list[tuple[str, str]], scope: str | None, buckets: int = BUCKETS,
+               at: str | None = None) -> str:
+    """Bucket digests over `fq` aliased `t` (so the L2 scopes of validate.fingerprints apply); `at` pins a version
+    (`VERSION AS OF n`)."""
+    h = row_hash_sql([(f"t.{quote(c)}", t) for c, t in columns])
     where = f" WHERE {scope}" if scope else ""
     return (f"SELECT pmod({h}, {buckets}) AS b, count(*) AS n, CAST(sum(CAST({h} AS DECIMAL(38,0))) AS STRING) AS s "
-            f"FROM {fq}{where} GROUP BY 1")
+            f"FROM {fq}{' ' + at if at else ''} t{where} GROUP BY 1")
 
 
 def hashes_sql(fq: str, columns: list[tuple[str, str]], scope: str | None, bucket_ids: list[int],
-               buckets: int = BUCKETS) -> str:
-    h = row_hash_sql([(quote(c), t) for c, t in columns])
+               buckets: int = BUCKETS, at: str | None = None) -> str:
+    h = row_hash_sql([(f"t.{quote(c)}", t) for c, t in columns])
     ids = ", ".join(str(int(b)) for b in sorted(bucket_ids))
     where = (f"({scope}) AND " if scope else "") + f"pmod({h}, {buckets}) IN ({ids})"
-    return f"SELECT {h} AS h, count(*) AS n FROM {fq} WHERE {where} GROUP BY 1"
+    return f"SELECT {h} AS h, count(*) AS n FROM {fq}{' ' + at if at else ''} t WHERE {where} GROUP BY 1"
 
 
 def _digests(rows) -> dict[int, tuple[int, str]]:

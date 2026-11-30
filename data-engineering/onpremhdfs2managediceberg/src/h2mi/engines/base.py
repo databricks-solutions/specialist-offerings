@@ -54,6 +54,7 @@ class CommitResult:
     bytes_written: int
     tags_found: bool
     source_changed: list[str] = field(default_factory=list)  # partitions whose fingerprint moved during the copy
+    observed: object = None                     # validate.fingerprints.Metrics of the written rows (VAL-13)
 
 
 class RunContext(Protocol):

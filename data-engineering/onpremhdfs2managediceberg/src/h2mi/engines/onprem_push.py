@@ -52,11 +52,13 @@ def _int(summary: dict, key: str) -> int:
 
 class OnPremPush:
     def __init__(self, spark, *, lister: Lister | None = None, fence: Callable[[], None] = lambda: None,
-                 refresh: bool = True, post_fence: Callable[[], None] | None = None):
+                 refresh: bool = True, post_fence: Callable[[], None] | None = None, observe_columns=None):
         """`fence` runs right before the write and must raise if the lease is gone; `post_fence` (default: `fence`)
         runs after it, so a lease lost during a write is reported instead of silently ignored."""
         self.spark, self.lister, self.fence, self.refresh = spark, lister, fence, refresh
         self.post_fence = post_fence or fence
+        self.observe_columns = observe_columns           # [(name, type)] or plan -> [(name, type)]; None = off
+        self.last_observed = None                        # metrics of a batch whose post-write fence raised
 
     # -------------------------------------------------------------------------------------------- read
     def source_df(self, plan: BatchPlan, parts: list | None = None):
@@ -79,6 +81,19 @@ class OnPremPush:
         if not plan.projection:
             raise BlockedError(f"{plan.table_id}: empty projection (TYP-02: every batch goes through sync.projection)")
         df = self.source_df(plan, parts).selectExpr(*plan.projection)
+        obs = observed_pre = None
+        cols = None
+        if self.observe_columns is not None:                # VAL-13: the fingerprint rides the write's own action
+            from ..validate.fingerprints import aggregate, observe
+
+            cols = self.observe_columns(plan) if callable(self.observe_columns) else self.observe_columns
+            if self._sorted(plan.target_fq):
+                # a sort order / range distribution makes Spark run a sampling job over the observed plan and the
+                # metrics double: one source read into a cache, the fingerprint and the write both from it
+                df = df.persist()
+                observed_pre = aggregate(df, cols)
+            else:
+                df, obs = observe(df, cols)
         tags = {k: v for k, v in plan.tags.items() if k.startswith("snapshot-property.")}
         w = df.writeTo(plan.target_fq).options(**tags)
         self.fence()
@@ -108,17 +123,50 @@ class OnPremPush:
             if hit is not None:
                 log.warning("%s: write raised %s but batch %s is committed (snapshot %s)", plan.target_fq,
                             type(e).__name__, plan.batch_id, hit["snapshot_id"])
-                return self._result(hit, parts)
+                r = self._result(hit, parts)
+                r.observed = observed_pre or self._recompute(plan, parts, cols)
+                return r
             if any(m in f"{type(e).__name__} {e}" for m in UNKNOWN_MARKERS):
                 raise UnknownCommitOutcome(f"{plan.target_fq}: batch {plan.batch_id} outcome unknown "
                                            f"({type(e).__name__}); reconcile by tag before re-planning") from e
             raise
         self._refresh(plan.target_fq)
         hit = find_tagged(self.spark, plan.target_fq, plan.batch_id)
-        self.post_fence()                    # lease lost mid-write: the commit stands, reconcile records it (OPS-03)
+        observed = observed_pre
+        if obs is not None:
+            from ..validate.fingerprints import metrics_from
+
+            observed = metrics_from(obs.get)            # before the post-fence, so a lost lease keeps the metrics
+        if observed_pre is not None:
+            df.unpersist()
+        try:
+            self.post_fence()                # lease lost mid-write: the commit stands, reconcile records it (OPS-03)
+        except Exception:
+            self.last_observed = observed
+            raise
         if hit is None:
-            return CommitResult(None, 0, 0, False, self._moved(parts))    # e.g. an empty append wrote no snapshot
-        return self._result(hit, parts)
+            return CommitResult(None, 0, 0, False, self._moved(parts), observed)   # an empty append, no snapshot
+        r = self._result(hit, parts)
+        r.observed = observed
+        return r
+
+    def _sorted(self, fq: str) -> bool:
+        from ..sync.staging import table_props
+
+        try:
+            p = table_props(self.spark, fq)
+        except Exception:  # noqa: BLE001
+            return False
+        return bool(p.get("sort-order")) or p.get("write.distribution-mode") == "range"
+
+    def _recompute(self, plan: BatchPlan, parts, cols):
+        """The fingerprint of a committed batch whose observation was lost: a second read of the same pinned source
+        (planned files / snapshot), so it describes exactly the rows written (VAL-13 fallback)."""
+        if cols is None:
+            return None
+        from ..validate.fingerprints import aggregate
+
+        return aggregate(self.source_df(plan, parts).selectExpr(*plan.projection), cols)
 
     def _refresh(self, fq: str) -> None:
         if self.refresh:

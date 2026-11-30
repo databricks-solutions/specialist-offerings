@@ -193,12 +193,23 @@ def clear_sql(names: Names, batch_id: str) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ staging I/O
-def stage(df, names: Names, batch_id: str, tags: dict[str, str]) -> None:
-    """Append change rows (already carrying CHANGE and ROW_HASH) to staging, tagged (upload only, atomic)."""
+def stage(df, names: Names, batch_id: str, tags: dict[str, str], observe_columns: list[tuple[str, str]] | None = None):
+    """Append change rows (already carrying CHANGE and ROW_HASH) to staging, tagged (upload only, atomic). With
+    `observe_columns` the staged rows' fingerprint is observed in the same action (VAL-06 / VAL-13) and returned."""
     from pyspark.sql import functions as F
 
     out = df.withColumn(BATCH, F.lit(batch_id))
+    obs = None
+    if observe_columns is not None:
+        from ..validate.fingerprints import observe
+
+        out, obs = observe(out, observe_columns)
     out.writeTo(names.staging).options(**{k: v for k, v in tags.items() if k.startswith("snapshot-property.")}).append()
+    if obs is not None:
+        from ..validate.fingerprints import metrics_from
+
+        return metrics_from(obs.get)
+    return None
 
 
 def staged_batches(spark, names: Names) -> set[str]:
@@ -231,6 +242,7 @@ class MergeResult:
     staged_rows: int
     estimate: dict = field(default_factory=dict)     # candidate_files / candidate_bytes / expected_download_bytes
     pre_snapshot_id: int | None = None
+    observed: object = None                          # Metrics of the staged rows (tier M input), when observed
 
     def details(self) -> str:
         """What cycle_events.details keeps. Written BEFORE the statement runs (`record` hook of apply_batch), so
@@ -279,7 +291,7 @@ def apply_batch(spark, *, names: Names, uc_catalog: str, batch_id: str, tags: di
                 method: str, columns: list[tuple[str, str]], keys: list[str] = (), locality: Locality | None = None,
                 scope_t: str | None = None, executor: str, runners: dict[str, SqlRunner],
                 estimate: dict | None = None, record=None, expected_counts: dict[int, int] | None = None,
-                verify_scope: str | None = None) -> MergeResult:
+                verify_scope: str | None = None, observe: bool = True) -> MergeResult:
     """Stage (once: a re-run after a crash finds the staging tag and skips it), record the statement, run it on
     `executor`, verify. `names` are the on-prem identifiers (`uc.<schema>.<t>`); DBSQL gets them under `uc_catalog`.
 
@@ -300,12 +312,18 @@ def apply_batch(spark, *, names: Names, uc_catalog: str, batch_id: str, tags: di
             raise BlockedError(f"{names.target}: slice_replace on a copy-on-write target rewrites every file; use "
                                "partition_replace (overwrite by partition) on PARTITIONED BY targets")
     assert_single_batch(spark, names, batch_id)
+    observed = None
     if find_tagged(spark, names.staging, batch_id) is None:
-        stage(rows, names, batch_id, tags)
+        staged_cols = list(columns) + [(CHANGE, "string"), (ROW_HASH, "bigint")]
+        observed = stage(rows, names, batch_id, tags, staged_cols if observe else None)
         spark.sql(f"REFRESH TABLE {names.staging}")
     hit = find_tagged(spark, names.staging, batch_id)
     if hit is None:
         raise BlockedError(f"{names.staging}: staging commit for batch {batch_id} not found after the append")
+    if observe and observed is None:                   # re-run after a crash: fingerprint the same (pinned) rows
+        from ..validate.fingerprints import aggregate
+
+        observed = aggregate(rows, list(columns) + [(CHANGE, "string"), (ROW_HASH, "bigint")])
     run_names = names if executor == "onprem" else names.on(uc_catalog)
     cols = [c for c, _ in columns]
     if method == "upsert":
@@ -322,7 +340,8 @@ def apply_batch(spark, *, names: Names, uc_catalog: str, batch_id: str, tags: di
     except (TypeError, ValueError):
         staged_rows = 0
     pre = current_snapshot(spark, names.target)
-    res = MergeResult(batch_id, method, executor, sql, hit["snapshot_id"], None, staged_rows, estimate or {}, pre)
+    res = MergeResult(batch_id, method, executor, sql, hit["snapshot_id"], None, staged_rows, estimate or {}, pre,
+                      observed)
     if record is not None:
         record(res.details())
     runners[executor].execute(sql)

@@ -1031,6 +1031,16 @@ the lab's source builders) and the Hive 3.1.3 type repro.
   changed hashes' counts; the hash-diff stops at 5 % mismatched buckets (dense: replace instead); routing reads the
   target's write mode, counts delete files and NULL-holding files, and records the estimate even when forced.
 - §8.8 canonical encoding made exact and zone-independent (table above).
+- §8.8 validation (WP6): L2 queries are pinned to the version the cycle committed (`VERSION AS OF`), so later
+  compaction (Predictive Optimization) or later cycles cannot fail a good cycle; the changed-keys L2 of a MERGE batch
+  runs right after the MERGE, while the batch is still staged; tier M of a partition / table replace also checks that
+  the replaced scope holds exactly the observed rows (old files left behind fail there); a target with a sort order or
+  range distribution is fingerprinted from a persisted frame (Spark's sampling job would double an Observation);
+  observation names are unique; a lost observation is recomputed from the pinned source read, never skipped; the
+  decision is written before its validation event and the L2 queue is by status.
+- §8.10 the restore point is the highest VERIFIED cycle **below the lowest post-commit FAILED cycle** (a later cycle
+  that verified its own files does not make the target good); DESCRIBE HISTORY is required before RESTORE;
+  `target_version` comes from `metadata_log_entries` at COMMITTED (`commit_version`).
 - §8.5 a write that raises is decided by the tag among current ancestors after a refresh: found = COMMITTED, else
   UnknownCommitOutcome on 5xx / timeout / CommitStateUnknown, else a pre-commit failure.
 
