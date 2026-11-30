@@ -22,7 +22,9 @@ def host_url(host: str) -> str:
     return h if h.startswith("http") else f"https://{h}"
 
 
-def iceberg_packages(profile: str = "spark41", iceberg_version: str = "1.12.0", with_hive: bool = True) -> list[str]:
+def iceberg_packages(profile: str = "spark41", iceberg_version: str = "1.12.0", with_hive: bool = False) -> list[str]:
+    """Maven coordinates for --packages. The spark runtime jar already bundles the HiveCatalog (checked on 1.12.0), so
+    iceberg-hive-metastore is opt-in only (it adds unshaded transitive dependencies)."""
     v = tuple(int(x) for x in iceberg_version.split(".")[:3])
     if v < ICEBERG_MIN or v[:2] == (1, 8):
         raise ValueError(f"Iceberg {iceberg_version} is not allowed: need >= 1.11.0 and never 1.8.x (VER-01, VER-02)")

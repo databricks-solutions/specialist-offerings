@@ -94,7 +94,10 @@ def grants(fq_target: str, sync_sp: str, readers: list[str] = (), staging: bool 
            f"GRANT SELECT, MODIFY ON TABLE {fq_target} TO {sp}"]
     if staging:
         out.append(f"GRANT SELECT, MODIFY ON TABLE {staging_name(fq_target)} TO {sp}")
-    out += [f"GRANT SELECT ON TABLE {fq_target} TO {_principal(r)}" for r in readers]
+    for r in readers:                               # readers can only query with USE CATALOG / USE SCHEMA too
+        p = _principal(r)
+        out += [f"GRANT USE CATALOG ON CATALOG {cat} TO {p}", f"GRANT USE SCHEMA ON SCHEMA {cat}.{sch} TO {p}",
+                f"GRANT SELECT ON TABLE {fq_target} TO {p}"]
     return out
 
 

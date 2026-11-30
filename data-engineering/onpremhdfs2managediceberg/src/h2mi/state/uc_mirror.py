@@ -37,7 +37,8 @@ class MirrorResult:
         return not self.errors
 
 
-def mirror_statements(uc_catalog: str, schema: str = "h2mi_ctl", sync_sps: list[str] = ()) -> list[str]:
+def mirror_statements(uc_catalog: str, schema: str = "h2mi_ctl", sync_sps: list[str] = (),
+                      readers: list[str] = ()) -> list[str]:
     """CREATE for every mirror table + the state views, and the sync SPs' grants to append (AUD-08) -- run as
     ddl-admin (D9)."""
     from ..ddl.generate import _principal
@@ -50,6 +51,10 @@ def mirror_statements(uc_catalog: str, schema: str = "h2mi_ctl", sync_sps: list[
         out.append(f"GRANT USE CATALOG ON CATALOG {uc_catalog} TO {p}")
         out.append(f"GRANT USE SCHEMA, EXTERNAL USE SCHEMA ON SCHEMA {ctl} TO {p}")
         out += [f"GRANT SELECT, MODIFY ON TABLE {ctl}.{t} TO {p}" for t in ev.TABLES]
+    for r in readers:                                  # dashboard / alert owners: read the mirror and its views
+        p = _principal(r)
+        out += [f"GRANT USE CATALOG ON CATALOG {uc_catalog} TO {p}", f"GRANT USE SCHEMA ON SCHEMA {ctl} TO {p}",
+                f"GRANT SELECT ON SCHEMA {ctl} TO {p}"]
     return out
 
 

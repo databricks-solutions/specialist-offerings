@@ -545,7 +545,8 @@ def _mirror(a) -> int:
         from .audit.views import audit_view_statements
 
         stmts = uc_mirror.mirror_statements(env.databricks.uc_catalog, env.state.uc_mirror_schema,
-                                            [sp.client_id for sp in env.principals.sync.values()]) + \
+                                            [sp.client_id for sp in env.principals.sync.values()],
+                                            env.databricks.readers) + \
             audit_view_statements(ctl)
         if a.dry_run:
             print(json.dumps({"dry_run": True, "statements": stmts}, indent=2))
@@ -631,6 +632,21 @@ def _doctor(a) -> int:
     return EXIT_OK if rep["ok"] else EXIT_ERROR
 
 
+def _submit(a) -> int:
+    from .config import load_env
+    from .deploy import DRIVER, DRIVER_SOURCE, submit_command
+
+    env = load_env(a.env)
+    driver = DRIVER
+    if a.write_driver:
+        Path(a.write_driver).mkdir(parents=True, exist_ok=True)
+        driver = str((Path(a.write_driver) / DRIVER).resolve())
+        Path(driver).write_text(DRIVER_SOURCE)
+    cmd = submit_command(env, a.command, driver=driver)          # client mode: paths are used as given
+    print(json.dumps({"command": cmd}) if a.json else cmd)
+    return EXIT_OK
+
+
 # ------------------------------------------------------------------------------------------------ parser
 def _sources(p, many: bool = True) -> None:
     p.add_argument("--env", required=True)
@@ -710,6 +726,10 @@ def build_parser() -> argparse.ArgumentParser:
     smm = sm.add_parser("maintain")
     smm.add_argument("--env", required=True)
     smm.add_argument("--dry-run", action="store_true")
+    sb = sub.add_parser("submit", help="print the spark-submit line for an h2mi command (§5.1)")
+    sb.add_argument("--env", required=True)
+    sb.add_argument("--write-driver", metavar="DIR", help="also write h2mi_driver.py into DIR")
+    sb.add_argument("command", nargs=argparse.REMAINDER, help="the h2mi command, e.g. sync --env env.yaml --table t.yaml")
     dc = sub.add_parser("doctor", help="connectivity + version preflight (§9.1)")
     dc.add_argument("--env", required=True)
     dc.add_argument("--table", nargs="*", default=[])
@@ -722,7 +742,7 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {("version", None): None, ("config", "check"): _config_check, ("inventory", None): _inventory,
                 ("scan", None): _scan, ("bridge", None): _bridge, ("ddl", "plan"): _ddl_plan,
                 ("ddl", "apply"): _ddl_apply, ("status", None): _status, ("mirror", None): _mirror,
-                ("state", "maintain"): _state_maintain, ("doctor", None): _doctor,
+                ("state", "maintain"): _state_maintain, ("doctor", None): _doctor, ("submit", None): _submit,
                 **{(c, None): _cycle_cmd for c in ("load", "sync", "backfill", "reconcile", "validate", "restore")}}
     try:
         if a.cmd == "version":

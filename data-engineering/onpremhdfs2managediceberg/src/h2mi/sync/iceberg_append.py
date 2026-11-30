@@ -139,7 +139,8 @@ def read_range(spark, source: str, from_id: int, to_id: int):
 
 
 def read_snapshot(spark, source: str, snapshot_id: int, predicate: str | None = None):
-    df = spark.read.option("snapshot-id", str(snapshot_id)).table(source)
+    """The source as of a snapshot through SQL time travel: `.option("snapshot-id")` is gone in Spark 4 (VER-05)."""
+    df = spark.sql(f"SELECT * FROM {source} VERSION AS OF {int(snapshot_id)}")
     return df.where(predicate) if predicate else df
 
 

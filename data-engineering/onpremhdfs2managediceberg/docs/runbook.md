@@ -6,8 +6,11 @@ brackets. Every value shown as `<placeholder>` comes from your `env.yaml`.
 
 ## 1. Install (edge node with Spark, HDFS and HMS clients)
 
-1. Ship the wheel and the conda-pack environment (WP9) to the edge node; `spark-submit` with the Iceberg runtime
-   (>= 1.11, never 1.8.x [VER-01]) and `iceberg-aws-bundle` on `--packages` / `--jars` [VER-05].
+1. `deploy/package.sh` (on Linux x86_64) builds the wheel, the conda-pack environment, its lock file and the driver
+   script. Unpack the environment on the edge node (the **driver** runs there: YARN client mode) and keep the archive
+   for the executors (`--archives`). `h2mi submit --env E <command>` prints the `spark-submit` line: the Iceberg
+   runtime (>= 1.11, never 1.8.x [VER-01]) and `iceberg-aws-bundle` from `--packages`, or from `runtime.jars` on an
+   offline cluster [VER-05].
 2. Kerberos: run under the migration service principal (`--principal` / `--keytab`); h2mi uses the driver's UGI for HMS
    and HDFS [SEC-08].
 3. Secrets: put the `ddl-admin` and per-domain `sync` service-principal secrets in the secret store; `env.yaml` holds
@@ -20,6 +23,21 @@ brackets. Every value shown as `<placeholder>` comes from your `env.yaml`.
    else, and `h2mi doctor --env <env.yaml> --table <tables/*.yaml>` after `h2mi ddl apply` (loadTable and vended
    credentials need the targets to exist). Every check must be `ok`; each failure prints a hint (IP access list,
    EXTERNAL USE SCHEMA, expired token / Iceberg version, DNS, TLS proxy, target not created yet).
+
+### Identities and grants (DDL-08, SEC-03, SEC-10)
+
+| Principal | Gets | Used for |
+|---|---|---|
+| `ddl-admin` SP | CREATE on the migration schemas, MODIFY / OWN via the owner group; for the audit view: USE CATALOG `system`, USE SCHEMA `system.access`, SELECT on `system.access.audit` | `h2mi ddl apply`, `mirror --create`, RESTORE, additive ALTERs |
+| per-domain `sync` SP | USE CATALOG, USE SCHEMA + EXTERNAL USE SCHEMA, SELECT + MODIFY on its targets, their staging tables and the mirror tables (granted by `ddl apply` / `mirror --create`), `CAN USE` on the warehouse (workspace permission) | IRC writes, Statement-API MERGE / L2, mirror appends |
+| readers (`databricks.readers`, table `readers`) | USE CATALOG, USE SCHEMA, SELECT on the targets (granted by `ddl apply`); USE CATALOG / USE SCHEMA / SELECT on the mirror schema for `databricks.readers` (`mirror --create`: dashboards and alerts) | consumers, dashboard owners |
+| owner group | ownership of every target (never an SP) | administration |
+| on-prem service principal (Kerberos) | read on the source HDFS paths and HMS databases, write on `<hdfs_root>` and the `h2mi_ctl` HMS database | inventory, reads, state, leases |
+
+Rotate the SP secrets in the secret store on schedule; nothing else changes (SEC-03). Secrets are resolved on the edge
+node (the driver), where the secret store's agent / credentials are; they are never shipped to YARN. The launch line
+runs in client mode with `spark.yarn.maxAppAttempts=1`, so the scheduler sees h2mi's exit codes and JSON result
+directly and YARN never re-runs a run.
 
 ## 2. Configure
 

@@ -1051,6 +1051,11 @@ the lab's source builders) and the Hive 3.1.3 type repro.
   `table_id` (one per run and table) and every failure path writes one (`BLOCKED:` / error class in details); the
   mirror runs after every command; `load --restart --truncate-target` and `validate --full` are the recovery and
   cutover commands; actual target-read bytes are not measured yet (only the D11 estimate, 🔵 NFR-11).
+- §5.1 launch (WP9): YARN **client** mode, the driver on the edge node (secrets resolve there and are never shipped;
+  the scheduler gets h2mi's exit codes and JSON result; local paths work), executors get the packed environment via
+  `--archives`, `spark.yarn.maxAppAttempts=1`; `--jars` for offline clusters; `iceberg-hive-metastore` dropped (the
+  runtime jar bundles the HiveCatalog); time travel by SQL `VERSION AS OF` (VER-05). 🔵 on Spark 4.1: the Iceberg
+  incremental read options `start-snapshot-id` / `end-snapshot-id` on `.table()`.
 - §8.10 the restore point is the highest VERIFIED cycle **below the lowest post-commit FAILED cycle** (a later cycle
   that verified its own files does not make the target good); DESCRIBE HISTORY is required before RESTORE;
   `target_version` comes from `metadata_log_entries` at COMMITTED (`commit_version`).

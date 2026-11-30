@@ -1,4 +1,4 @@
-.PHONY: setup test test-integration lint scan-secrets lint-writers check build clean
+.PHONY: setup test test-integration lint scan-secrets lint-writers check build package clean
 
 PY ?= python3
 
@@ -24,6 +24,9 @@ check: lint lint-writers test scan-secrets   ## everything CI runs on a PR
 
 build:            ## wheel + sdist into dist/ (ship with spark-submit --py-files / --archives, design §5.1)
 	.venv/bin/python -m build
+
+package:          ## wheel + conda-pack env + driver script into dist/ (deploy/package.sh, VER-05)
+	bash deploy/package.sh
 
 clean:
 	rm -rf build dist *.egg-info .pytest_cache .ruff_cache

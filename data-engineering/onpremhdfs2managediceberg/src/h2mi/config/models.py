@@ -50,6 +50,24 @@ class Source(BaseModel):
     fs_calls_per_s: float = 50.0                 # NameNode listing calls per second
 
 
+class Runtime(BaseModel):
+    """How the application is launched (design §5.1; SEC-08, OPS-02, VER-03, VER-05). Paths, not secrets: the keytab
+    is a file readable only by the service account; the principal comes from the customer's realm."""
+    profile: Literal["spark41", "spark35"] = "spark41"   # A = Spark 4.1 / Scala 2.13 (baseline), B = Spark 3.5 fallback
+    iceberg_version: str = "1.12.0"
+    yarn_queue: str = "h2mi"                     # isolated resource pool (OPS-02)
+    kerberos_principal: str | None = None        # <svc-principal>@<REALM>
+    kerberos_keytab: str | None = None           # <keytab-path> on the edge node
+    env_archive: str = "h2mi_env.tar.gz"         # conda-pack for the EXECUTORS (VER-05); absolute path recommended
+    driver_python: str = "python3"               # the edge node's h2mi environment (client mode: the driver runs here)
+    jars: list[str] = []                         # offline clusters: local / HDFS paths instead of --packages
+    max_app_attempts: int = 1                    # never let YARN re-run a run (duplicate events, repeated restores)
+    driver_memory: str = "8g"
+    executor_memory: str = "16g"
+    num_executors: int = 20
+    extra_conf: dict[str, str] = {}
+
+
 class State(BaseModel):
     hms_database: str = "h2mi_ctl"
     hdfs_root: str
@@ -101,6 +119,7 @@ class EnvConfig(BaseModel):
     defaults: Defaults = Defaults()
     retention_classes: dict[str, RetentionClass] = {"standard": RetentionClass()}
     audit: Audit = Audit()
+    runtime: Runtime = Runtime()
 
     @model_validator(mode="after")
     def _retention_known(self) -> EnvConfig:

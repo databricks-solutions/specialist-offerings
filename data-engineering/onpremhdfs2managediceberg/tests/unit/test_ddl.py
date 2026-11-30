@@ -45,5 +45,6 @@ def test_staging_table_and_grants():
     gr = g.grants("c.s.t", "sp-app-id", readers=["analysts"])
     assert gr[0] == "GRANT USE CATALOG ON CATALOG c TO `sp-app-id`"
     assert any("EXTERNAL USE SCHEMA ON SCHEMA c.s" in x for x in gr)
-    assert any("c.s.__h2mi_stg_t" in x for x in gr) and gr[-1].endswith("TO `analysts`")
+    assert any("c.s.__h2mi_stg_t" in x for x in gr) and gr[-1] == "GRANT SELECT ON TABLE c.s.t TO `analysts`"
+    assert "GRANT USE SCHEMA ON SCHEMA c.s TO `analysts`" in gr                 # readers can actually query
     assert not any("CREATE" in x for x in gr)       # the sync SP never gets CREATE (DDL-08)
