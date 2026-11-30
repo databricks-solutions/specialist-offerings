@@ -43,3 +43,5 @@ def test_iceberg_version_gates():
 def test_hms_conf():
     c = s.hms_catalog_conf("thrift://hms:9083", lock_enabled=False)
     assert c["spark.sql.catalog.hms.type"] == "hive" and c["spark.sql.catalog.hms.engine.hive.lock-enabled"] == "false"
+    assert c["spark.hadoop.iceberg.engine.hive.lock-enabled"] == "false"          # the key Iceberg actually reads
+    assert "spark.hadoop.iceberg.engine.hive.lock-enabled" not in s.hms_catalog_conf("thrift://hms:9083")

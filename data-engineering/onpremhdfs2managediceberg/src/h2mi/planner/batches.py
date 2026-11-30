@@ -22,3 +22,18 @@ def cap_batch_bytes(target_bytes: int, throughput_bytes_per_s: float | None, min
     if not throughput_bytes_per_s:
         return target_bytes
     return min(target_bytes, int(throughput_bytes_per_s * minutes * 60))
+
+
+def pack_ordered(parts: list[tuple[str, int]], target_bytes: int) -> list[list[str]]:
+    """Consecutive packing in the given order (no reordering): batches are contiguous ranges, so committing them in
+    order moves a watermark forward without gaps (INC-05). A part larger than the target gets its own batch."""
+    out: list[list[str]] = []
+    size = 0
+    for name, b in parts:
+        if out and size + b <= target_bytes:
+            out[-1].append(name)
+            size += b
+        else:
+            out.append([name])
+            size = b
+    return out

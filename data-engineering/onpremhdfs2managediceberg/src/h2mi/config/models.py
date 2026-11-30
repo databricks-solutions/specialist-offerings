@@ -20,6 +20,8 @@ class Databricks(BaseModel):
     warehouse_id: str
     uc_catalog: str
     region: str
+    owner_group: str | None = None               # DDL-08: targets are owned by a group, never by an SP
+    readers: list[str] = []                      # principals granted SELECT on every target (DDL-08)
 
 
 class Principal(BaseModel):
@@ -42,6 +44,10 @@ class Principals(BaseModel):
 class Source(BaseModel):
     hms_uri: str
     hive_metastore_version: str = "3.1.3"
+    hms_conf: dict[str, str] = {}                # extra HiveConf for the raw HMS client, e.g. hive.metastore.sasl.enabled
+    hms_calls_per_s: float = 20.0                # OPS-11 throttle for metastore calls
+    hms_page_size: int = 500                     # partitions per getPartitionsByNames call
+    fs_calls_per_s: float = 50.0                 # NameNode listing calls per second
 
 
 class State(BaseModel):
@@ -77,6 +83,13 @@ class Defaults(BaseModel):
     small_partition_bytes: int = 1 * GIB         # below this, partition replace beats a hash-diff regardless (INC-18)
 
 
+class Audit(BaseModel):
+    scheduler_run_id_env: str = "RUN_ID"        # env var holding the scheduler's run id (AUD-01, AUD-02)
+    egress_ip: str | None = None                 # configured egress IP for the audit join (§7.4); never probed
+    lease_ttl_s: int = 4500                      # §7.3: > the 45 min batch ceiling (R11) + the longest stall
+    lease_grace_s: int = 120                     # clock-skew tolerance
+
+
 class EnvConfig(BaseModel):
     env: str
     databricks: Databricks
@@ -86,6 +99,7 @@ class EnvConfig(BaseModel):
     naming: Naming = Naming()
     defaults: Defaults = Defaults()
     retention_classes: dict[str, RetentionClass] = {"standard": RetentionClass()}
+    audit: Audit = Audit()
 
     @model_validator(mode="after")
     def _retention_known(self) -> EnvConfig:
@@ -106,8 +120,9 @@ class Layout(BaseModel):
 
 
 class ColumnDecision(BaseModel):
-    redesign: str | None = None                  # e.g. bigint_seconds for INTERVAL (DT-04)
+    redesign: str | None = None                  # INTERVAL (DT-04): bigint_seconds | bigint_months
     ns_policy: str | None = None                 # accept_truncation | hold (DT-05)
+    bridged_from: Literal["ltz"] | None = None   # the column is a bridge copy of a Hive LTZ column: land as TIMESTAMP (DT-03)
 
 
 class TableConfig(BaseModel):
@@ -125,6 +140,8 @@ class TableConfig(BaseModel):
     validation_tier: Tier | None = None
     merge_executor: Executor | None = None
     propagate_partition_drops: bool = False
+    wave: str | None = None                      # migration wave, carried as a UC tag (DDL-09)
+    readers: list[str] = []                      # extra SELECT grantees for this table (DDL-08)
 
     @model_validator(mode="after")
     def _layout_rules(self) -> TableConfig:
@@ -135,8 +152,10 @@ class TableConfig(BaseModel):
                 raise ValueError("cluster_by must lead with locality_column (INC-17)")
             if self.mode == "hive-partition":
                 raise ValueError("hive-partition mode needs a PARTITIONED BY target (DDL-15)")
-        if "." not in self.source:
+        if self.source.count(".") != 1:
             raise ValueError("source must be <hive_db>.<table>")
+        if self.target is not None and self.target.count(".") > 1:
+            raise ValueError("target must be <schema>.<table> or <table>; the catalog comes from env.yaml")
         return self
 
     @property

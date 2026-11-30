@@ -17,6 +17,8 @@ HIVE_DEFAULT_PARTITION = "__HIVE_DEFAULT_PARTITION__"
 class TableInfo:
     columns: list[tuple[str, str]] = field(default_factory=list)   # (name, type) in order, partition columns included
     partition_cols: list[str] = field(default_factory=list)
+    cluster_cols: list[str] = field(default_factory=list)          # '# Clustering Information' (Databricks)
+    comments: dict[str, str] = field(default_factory=dict)          # column comments from the columns section
     detail: dict[str, str] = field(default_factory=dict)            # '# Detailed Table Information' key -> value
     properties: dict[str, str] = field(default_factory=dict)
 
@@ -81,6 +83,8 @@ def parse_describe(rows) -> TableInfo:
             low = name.lower()
             if "partition information" in low:
                 section = "partitions"
+            elif "clustering information" in low:
+                section = "clustering"
             elif "detailed table information" in low or "storage information" in low:
                 section = "detail"
             elif low.startswith("# col_name"):
@@ -89,13 +93,18 @@ def parse_describe(rows) -> TableInfo:
                 section = "other"
             continue
         if not name:
-            if section == "partitions":
-                section = "after_partitions"
+            if section in ("partitions", "clustering"):
+                section = "after_" + section
             continue
         if section == "columns":
             info.columns.append((name, typ))
+            comment = _clean(r[2]) if len(r) > 2 else ""
+            if comment:
+                info.comments[name] = comment
         elif section == "partitions":
             info.partition_cols.append(name)
+        elif section == "clustering":
+            info.cluster_cols.append(name)
         elif section == "detail":
             info.detail[name] = typ
     info.properties = parse_properties(info.detail.get("Table Properties", ""))

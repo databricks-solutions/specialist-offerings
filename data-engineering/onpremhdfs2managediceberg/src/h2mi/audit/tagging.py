@@ -11,3 +11,12 @@ def commit_tags(**values: str) -> dict[str, str]:
     if unknown:
         raise ValueError(f"unknown tag keys {sorted(unknown)}; allowed {TAG_KEYS}")
     return {f"snapshot-property.h2mi.{k}": str(v) for k, v in values.items() if v is not None}
+
+
+def batch_tags(run_id: str, batch_id: str, cycle_id: int, src_watermark: str | None,
+               onprem_principal: str | None = None) -> dict[str, str]:
+    """Every tag the design lists for one batch commit (§8.11), with the h2mi version."""
+    from .. import __version__
+
+    return commit_tags(run_id=run_id, batch_id=batch_id, cycle_id=str(cycle_id), src_watermark=src_watermark,
+                       onprem_principal=onprem_principal, version=__version__)

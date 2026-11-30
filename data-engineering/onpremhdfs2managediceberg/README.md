@@ -12,23 +12,27 @@ It runs on-prem as a PySpark application (`spark-submit` on YARN), talks to Data
 | [`docs/process_flow.md`](docs/process_flow.md) | mermaid views: table lifecycle, one sync cycle, apply-method ladder, cycle states, reconciliation, what crosses the network |
 | [`docs/implementation_plan.md`](docs/implementation_plan.md) | work packages WP1-WP10 with IDs closed, acceptance tests, estimates, two-engineer schedule, milestones M1-M4, the customer decisions needed |
 
-## Status: scaffold (v0.1.0.dev0)
+## Status: WP1 – WP4 (v0.1.0.dev0)
 
-The repository holds the design, the package skeleton laid out exactly as design §4.1, and the modules that could be
-written and unit-tested without a cluster. Everything else is a placeholder whose docstring cites the design section.
+The repository holds the design, the package laid out as design §4.1, and the modules below. Placeholders cite the
+design section in their docstring. Progress per work package: [`docs/implementation_plan.md`](docs/implementation_plan.md) §1.
 
 | Area | State | Module |
 |---|---|---|
-| Config model + loader (env.yaml / table.yaml, precedence, `config_hash`, layout rules) | implemented, tested | `h2mi.config` |
+| Config model + loader (env.yaml / table.yaml, precedence, `config_hash`, layout rules, namespace collisions) | implemented, tested | `h2mi.config` |
 | Secret references (`vault:` stub, `aws-sm:`, `env:`, `dbx-profile:`) | implemented, tested | `h2mi.secrets` |
-| Type map, column classification, SerDe families | implemented, tested (lab-validated rules) | `h2mi.scanner` |
-| DDL generation: target (CLUSTER BY / PARTITIONED BY, MoR props, retention), staging, grants, deny-list | implemented, tested | `h2mi.ddl.generate` |
+| Type map, column classification, SerDe families, table scan verdict | implemented, tested (lab-validated rules) | `h2mi.scanner` |
+| **Inventory**: raw HMS client over py4j (D4), paged + throttled partition listing (OPS-11), HDFS fingerprints, Iceberg metadata (delete files, specs, snapshots, ranges) | implemented, unit + local-Spark integration tested (Iceberg part needs a local jar) | `h2mi.inventory` |
+| **Bridges**: Hive-side scripts for LTZ / INTERVAL / UNION / VOID (TYP-08, DT-03, DT-04) | implemented, tested | `h2mi.scanner.bridges` |
+| DDL generation: target (CLUSTER BY / PARTITIONED BY, MoR props, retention), staging, grants, owner, tags, deny-list | implemented, tested | `h2mi.ddl.generate` |
+| **DDL diff + spec guard** (CREATE / NO-OP / ALTER-ADDITIVE / DRIFT; DDL-16) and **apply** with the `ddl_events` manifest (DDL-12) | implemented, tested against a fake Statement API; 🔵 live run on a UC sandbox | `h2mi.ddl.diff`, `h2mi.ddl.apply` |
 | Planner: mode table, method choice, batch packing, download estimate + executor routing | implemented, tested | `h2mi.planner` |
+| **Engine `onprem-push`** + **iceberg-append** (range split, historical S0 slices) + **hive-partition** (HWM, late data by fingerprint, file-delta append, partition / table replace, backfill, drops), tagged commits found by tag; wave plan | implemented, unit + local-Spark integration tested (local Iceberg catalog standing in for MI) | `h2mi.engines.onprem_push`, `h2mi.sync`, `h2mi.planner.waves` |
 | Spark conf: mandatory settings, UC / HMS catalogs, runtime credential injection | implemented, tested | `h2mi.spark.session` |
-| Metastore DESCRIBE parsers | implemented, tested | `h2mi.inventory.describe` |
 | Canonical row encoding, fingerprints, commit tags, Statement API wrapper | implemented, partly tested | `h2mi.validate.canonical`, `h2mi.audit.tagging`, `h2mi.dbx` |
-| CLI: `version`, `config check`, offline `ddl plan --columns` | implemented, tested | `h2mi.cli` |
-| Inventory (HMS client, HDFS), bridges, DDL diff/apply, engines, sync modes, state store, leases, mirror, validation tiers, restore, jobs | **placeholders** | see docstrings |
+| CLI: `version`, `config check`, `inventory`, `scan`, `bridge`, `ddl plan`, `ddl apply` | implemented, tested | `h2mi.cli` |
+| **State store** `h2mi_ctl`: event schemas, HDFS spool + one append per table per run, crash replay (exactly once), derived cycle state / watermark / restore point, partition state for hive-partition; **leases** (atomic create, setTimes heartbeat, stale takeover, fence); **UC mirror** (idempotent, never fails a cycle); control-table maintenance; run context | implemented, unit + local-Spark integration tested; 🔵 L-8 / L-9 on the rig | `h2mi.state`, `h2mi.audit.run_context` |
+| MERGE modes (upsert, mor, hash-diff), validation tiers, restore, jobs, `load` / `sync` / `status` / `mirror` CLI | **placeholders** | see docstrings |
 
 ## Quickstart
 
@@ -39,6 +43,17 @@ h2mi version
 h2mi config check --env conf/examples/env.yaml --table conf/examples/tables/*.yaml
 h2mi ddl plan --env conf/examples/env.yaml --table conf/examples/tables/payments.txn_daily.yaml \
      --columns "txn_id:bigint,account_id:bigint,amount:decimal(14,2),qty:tinyint,txn_date:string"
+```
+
+On the edge node (Spark + HMS + HDFS), then against the workspace (Statement API as `ddl-admin`):
+
+```bash
+h2mi inventory --env <env.yaml> --db <hive_db> --out out/inventory         # read-only; per-partition fingerprints too
+h2mi scan      --env <env.yaml> --table <tables/*.yaml> --inventory out/inventory     # exit 4 on REDESIGN / BLOCK
+h2mi bridge    --env <env.yaml> --table <table.yaml> --inventory out/inventory        # Hive scripts for barrier types
+h2mi ddl plan  --env <env.yaml> --table <tables/*.yaml> --inventory out/inventory --out out/ddl   # diff, dry-run
+h2mi ddl apply --env <env.yaml> --table <tables/*.yaml> --inventory out/inventory     # DRIFT is refused (exit 4)
+h2mi ddl apply --env <env.yaml> --table <table.yaml> --from-source                    # INC-13 change-pipeline hook
 ```
 
 `conf/examples/` shows both layers of configuration (design §6). Copy them, replace the `<placeholders>`, and keep

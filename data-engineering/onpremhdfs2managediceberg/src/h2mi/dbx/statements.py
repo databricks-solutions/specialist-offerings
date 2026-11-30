@@ -24,6 +24,7 @@ def split_statements(raw: str) -> list[str]:
 class Statements:
     def __init__(self, ws, warehouse_id: str):
         self.ws, self.warehouse_id = ws, warehouse_id
+        self.last_statement_id: str | None = None
 
     def execute(self, statement: str, poll_s: float = 2.0, timeout_s: float = 1800) -> list[list]:
         """Run one statement; return rows (list of lists, strings as returned by the API)."""
@@ -31,6 +32,7 @@ class Statements:
 
         r = self.ws.statement_execution.execute_statement(statement=statement, warehouse_id=self.warehouse_id,
                                                           wait_timeout="50s")
+        self.last_statement_id = r.statement_id
         deadline = time.time() + timeout_s
         while r.status.state in (StatementState.PENDING, StatementState.RUNNING) and time.time() < deadline:
             time.sleep(poll_s)

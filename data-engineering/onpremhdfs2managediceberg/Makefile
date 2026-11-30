@@ -1,4 +1,4 @@
-.PHONY: setup test lint scan-secrets lint-writers check build clean
+.PHONY: setup test test-integration lint scan-secrets lint-writers check build clean
 
 PY ?= python3
 
@@ -7,6 +7,9 @@ setup:            ## create .venv and install h2mi with dev + spark extras
 
 test:             ## unit tests (no Spark, no cloud)
 	.venv/bin/python -m pytest -q tests/unit
+
+test-integration: ## local Spark + embedded Derby HMS (needs OSS pyspark + a JVM; H2MI_ICEBERG_JARS for Iceberg)
+	.venv/bin/python -m pytest -q -m integration tests/integration
 
 lint:
 	.venv/bin/ruff check src tests scripts

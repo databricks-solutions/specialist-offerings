@@ -75,7 +75,11 @@ def hms_catalog_conf(hms_uri: str, name: str = "hms", warehouse: str | None = No
     if warehouse:
         conf[f"{p}.warehouse"] = warehouse
     if not lock_enabled:
+        # Iceberg reads this as a table property or the Hadoop conf key, not as a catalog property (1.12.0
+        # HiveTableOperations); the catalog key alone left HMS locks on. Never disable on a shared HMS without
+        # HIVE-26882 (Q-19).
         conf[f"{p}.engine.hive.lock-enabled"] = "false"
+        conf["spark.hadoop.iceberg.engine.hive.lock-enabled"] = "false"
     return conf
 
 

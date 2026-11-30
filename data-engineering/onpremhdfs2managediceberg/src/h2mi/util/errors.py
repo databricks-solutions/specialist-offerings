@@ -34,3 +34,8 @@ class UnknownCommitOutcome(H2miError):
 
 class SourceSnapshotExpired(H2miError):
     """The watermark snapshot no longer exists on the source (INC-11)."""
+
+
+class SourceChanged(H2miError):
+    """A planned source file vanished or changed between planning and the read: nothing was written; the next cycle
+    re-plans from a fresh listing."""

@@ -83,3 +83,21 @@ def effective(env: EnvConfig, t: TableConfig) -> EffectiveTable:
         onprem_merge_budget_bytes=d.onprem_merge_budget_bytes,
         retention=env.retention_classes[d.retention_class], config_hash=config_hash(env, t),
         findings=tuple(findings))
+
+
+def check_collisions(tables: list[EffectiveTable]) -> None:
+    """DDL-11: two sources mapping to one target (after lower-casing), or a target that collides with another table's
+    staging name, are refused before anything is applied."""
+    from ..ddl.generate import staging_name
+
+    owner: dict[str, str] = {}
+    problems = []
+    for e in tables:
+        names = [e.target_fq] + ([staging_name(e.target_fq)] if e.table.keys else [])
+        for n in names:
+            prev = owner.get(n)
+            if prev is not None and prev != e.table.source:
+                problems.append(f"{n}: {prev} and {e.table.source}")
+            owner.setdefault(n, e.table.source)
+    if problems:
+        raise ConfigError("namespace collisions (DDL-11): " + "; ".join(sorted(problems)))

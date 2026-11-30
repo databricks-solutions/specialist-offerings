@@ -78,12 +78,35 @@ def staging_table_ddl(fq_target: str, cols: list[ColumnPlan], format_version: in
             f"\nTBLPROPERTIES ({_props({'format-version': str(format_version)})})")
 
 
-def grants(fq_target: str, sync_sp: str, readers: list[str] = ()) -> list[str]:
-    """DDL-08: the sync SP gets USE CATALOG / USE SCHEMA / SELECT / MODIFY / EXTERNAL USE SCHEMA, readers SELECT."""
+def _principal(p: str) -> str:
+    return "`" + p.replace("`", "``") + "`"
+
+
+def grants(fq_target: str, sync_sp: str, readers: list[str] = (), staging: bool = True) -> list[str]:
+    """DDL-08: the sync SP gets USE CATALOG / USE SCHEMA / SELECT / MODIFY / EXTERNAL USE SCHEMA, readers SELECT.
+    `staging=False` for keyless tables, which have no staging table to grant on."""
     cat, sch, _ = fq_target.split(".")
-    out = [f"GRANT USE CATALOG ON CATALOG {cat} TO `{sync_sp}`",
-           f"GRANT USE SCHEMA, EXTERNAL USE SCHEMA ON SCHEMA {cat}.{sch} TO `{sync_sp}`",
-           f"GRANT SELECT, MODIFY ON TABLE {fq_target} TO `{sync_sp}`",
-           f"GRANT SELECT, MODIFY ON TABLE {staging_name(fq_target)} TO `{sync_sp}`"]
-    out += [f"GRANT SELECT ON TABLE {fq_target} TO `{r}`" for r in readers]
+    sp = _principal(sync_sp)
+    out = [f"GRANT USE CATALOG ON CATALOG {cat} TO {sp}",
+           f"GRANT USE SCHEMA, EXTERNAL USE SCHEMA ON SCHEMA {cat}.{sch} TO {sp}",
+           f"GRANT SELECT, MODIFY ON TABLE {fq_target} TO {sp}"]
+    if staging:
+        out.append(f"GRANT SELECT, MODIFY ON TABLE {staging_name(fq_target)} TO {sp}")
+    out += [f"GRANT SELECT ON TABLE {fq_target} TO {_principal(r)}" for r in readers]
     return out
+
+
+def owner(fq: str, group: str) -> str:
+    """DDL-08: owner = a group, never the SP."""
+    return f"ALTER TABLE {fq} OWNER TO {_principal(group)}"
+
+
+TAG_PREFIX = "h2mi_"
+
+
+def tags(fq: str, values: dict[str, str | None]) -> str:
+    """DDL-09 registration metadata as UC tags (custom table properties stay off until confirmed on MI)."""
+    kv = {f"{TAG_PREFIX}{k}": str(v)[:256] for k, v in values.items() if v not in (None, "")}
+    if not kv:
+        raise ConfigError("no tag values")
+    return f"ALTER TABLE {fq} SET TAGS (" + ", ".join(f"'{_esc(k)}' = '{_esc(v)}'" for k, v in sorted(kv.items())) + ")"

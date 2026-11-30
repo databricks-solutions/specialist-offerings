@@ -1,6 +1,6 @@
 # h2mi — HDFS → UC Managed Iceberg Migration Utility — Technical Design
 
-**Status:** draft v0.2 · 2026-10-30 (v0.1: 2026-10-21; changes listed in §15)
+**Status:** draft v0.3 · 2026-11-30 (v0.2: 2026-10-30; v0.1: 2026-10-21; changes listed in §15)
 **Implements:** [`requirements.md`](requirements.md) (requirement IDs in brackets, e.g. `[INC-08]`).
 **Companions:** [`process_flow.md`](process_flow.md) · [`implementation_plan.md`](implementation_plan.md) (both 2026-10-30; package scaffold landed the same day).
 
@@ -364,7 +364,7 @@ FROM hms.h2mi_ctl.cycle_events GROUP BY table_id, cycle_id;
 CREATE VIEW hms.h2mi_ctl.v_watermark AS
 SELECT table_id, max_by(to_wm, cycle_id) AS watermark, max(cycle_id) AS cycle_id,
        max_by(target_version, cycle_id) AS last_good_target_version
-FROM hms.h2mi_ctl.v_cycle_state WHERE status = 'VALIDATED' GROUP BY table_id;
+FROM hms.h2mi_ctl.v_cycle_state WHERE status IN ('VALIDATED', 'VERIFIED') GROUP BY table_id;   -- v0.3, see §15
 ```
 
 `VALIDATED` means tier M passed (§8.8) and is what advances the watermark. `v_verified` (same shape, `status IN
@@ -1000,6 +1000,28 @@ the lab's source builders) and the Hive 3.1.3 type repro.
 ---
 
 ## 15. Changelog
+
+**v0.3 (2026-11-30)**, from building WP1–WP4 and their independent reviews (each change is in the module docstring too):
+- §7.1 derived state: a cycle's status is the most advanced by the state machine's rank, not the latest `event_ts` (an async
+  FAILED from a lagging clock still wins); `v_watermark` counts VALIDATED **and** VERIFIED (the v0.2 view dropped a cycle
+  once L2 promoted it); a RESTORED cycle voids every cycle with a higher id that started before the RESTORE; a retry after
+  FAILED is a new `cycle_id`; two runs PLANNING one `cycle_id` is BLOCKED. Views pick fields with NULL-skipping `min_by`.
+- §7.2 spool: segments per flush (`<run_id>/<seq>`), tag `h2mi.spool_id = <run_id>:<seq>`; a flush first opens the next
+  segment and retries earlier failed ones; temp files are hidden. **Replay runs before any state is read**, takes only
+  spools of runs not alive for lease TTL + grace (a live run touches `_alive` with every heartbeat) and claims each by
+  rename. Reads render `event_ts` as a UTC string in Spark (PySpark datetimes follow the driver's local zone).
+- §7.3 leases: the lock content is immutable; the heartbeat is `setTimes` (a late owner can only extend the new owner's
+  lease); `LeaseKeeper` heartbeats every ttl/3; default TTL 75 min (> the 45 min batch ceiling); the fence also runs
+  after the write; `AlreadyBeingCreatedException` counts as held (exit 3).
+- §7.4 mirror: progress by the source table's snapshots (`h2mi.mirror_src_snapshot`), incremental read from there, full
+  anti-join fallback; an `event_ts` window lost late-flushed events.
+- §8.6 hive-partition: reads are pinned to the planned file list (a file landing mid-copy is next cycle's append, never a
+  duplicate); never-synced partitions are always pending; emptied partitions are replaced with
+  `writeTo(t).overwrite(<partition predicate>)` (overwritePartitions cannot clear a partition with no rows); batches are
+  contiguous in partition order; partition values compare in natural order (`hr=9 < hr=10`).
+- §8.4 historical Iceberg slices only for a single identity spec, deduplicated per identity value; otherwise one slice.
+- §8.5 a write that raises is decided by the tag among current ancestors after a refresh: found = COMMITTED, else
+  UnknownCommitOutcome on 5xx / timeout / CommitStateUnknown, else a pre-commit failure.
 
 **v0.2 (2026-10-30)**, from the large-migration / egress review and the 2026-10-30 lab probe:
 - D11 + principle 8: upload only; MERGE / slice restates on clustered targets / target fingerprints run on Databricks;
