@@ -759,13 +759,13 @@ convention (lab caveat), so it is cross-checked with `DESCRIBE HISTORY` through 
 | Type | Canonical form |
 |---|---|
 | integers, boolean, string | `CAST(c AS STRING)` (after the CHAR policy) |
-| decimal(p,s) | unscaled integer: `CAST(c * POW(10,s) AS DECIMAL(38,0))` → string (avoids sci-notation differences) |
+| decimal(p,s) | `CAST(c AS STRING)`: Java BigDecimal text on both engines, exact at any precision (v0.3: the `POW(10,s)` form went through DOUBLE and collapsed values beyond ~15 digits) |
 | float / double | `-0.0` → `0.0`; NaN/±Inf literals; else `format_string('%.17g', c)` (🔵 verify cross-engine) |
-| date | `date_format(c, 'yyyy-MM-dd')` |
-| timestamp_ntz | `date_format(c, 'yyyy-MM-dd HH:mm:ss.SSSSSS')` |
+| date | `CAST(c AS STRING)` |
+| timestamp_ntz | `CAST(c AS STRING)` (v0.3: `date_format` converts through the session zone; the Statement API cannot pin a warehouse's zone) |
 | timestamp (tz) | `CAST(unix_micros(c) AS STRING)` |
 | binary | `hex(c)` |
-| array / struct | `to_json(c)`; maps → `to_json(array_sort(map_entries(c)))` (🔵 nested decimals) |
+| array / struct | `to_json(c, <UTC zone, microsecond formats, nulls kept>)`; maps → `to_json(array_sort(map_entries(c)), …)` (🔵 nested decimals) |
 | NULL | sentinel `'\u0000N'` |
 
 `row_hash = xxhash64(concat_ws('\u001F', canon(c1), …, canon(cn)))`
@@ -1020,6 +1020,17 @@ the lab's source builders) and the Hive 3.1.3 type repro.
   `writeTo(t).overwrite(<partition predicate>)` (overwritePartitions cannot clear a partition with no rows); batches are
   contiguous in partition order; partition values compare in natural order (`hr=9 < hr=10`).
 - §8.4 historical Iceberg slices only for a single identity spec, deduplicated per identity value; otherwise one slice.
+- §8.6 MERGE family (WP5): one statement text for DBSQL and on-prem; keyless restates are a **row-value replace by
+  canonical hash** (delete every row whose value-count changed, insert the current copies) rather than an all-column
+  equality MERGE (handles duplicates and MAP columns; idempotent); slice replace is `MERGE … ON FALSE … WHEN NOT MATCHED
+  BY SOURCE AND <slice> THEN DELETE` (portable, unlike REPLACE WHERE), only on merge-on-read targets (on copy-on-write
+  it rewrites every file; partitioned keyless targets use the partition overwrite); the locality range spans both
+  images and adds `OR IS NULL`; timestamp bounds and partition values are rendered in Spark, never through Python
+  datetimes; Iceberg transforms that cannot be inverted (bucket, truncate) and renamed fields widen the scope; the MERGE
+  statement is recorded before it runs (reconcile re-runs it); a row-value replace is verified afterwards by the
+  changed hashes' counts; the hash-diff stops at 5 % mismatched buckets (dense: replace instead); routing reads the
+  target's write mode, counts delete files and NULL-holding files, and records the estimate even when forced.
+- §8.8 canonical encoding made exact and zone-independent (table above).
 - §8.5 a write that raises is decided by the tag among current ancestors after a refresh: found = COMMITTED, else
   UnknownCommitOutcome on 5xx / timeout / CommitStateUnknown, else a pre-commit failure.
 

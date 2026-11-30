@@ -49,6 +49,7 @@ def describe_rows(cols, cluster=(), parts=(), transforms=None):
     return rows
 
 
+STG_EXTRA = [("_h2mi_change", "string"), ("_h2mi_row_hash", "bigint"), ("_h2mi_batch_id", "string")]
 MI_COLS = [("txn_id", "bigint"), ("account_id", "bigint"), ("amount", "decimal(14,2)"), ("qty", "int"),
            ("txn_date", "string"), ("meta", "struct<a:int,b:array<string>>")]
 MI_PROPS = [["format-version", "2"], ["write.merge.mode", "merge-on-read"], ["write.update.mode", "merge-on-read"],
@@ -105,8 +106,7 @@ def test_create_when_absent_then_noop(keyed):
     assert [x.action for x in p] == ["CREATE", "CREATE"] and p[0].statements[0].sql.startswith("CREATE TABLE IF NOT")
     tgt, stg = exp[0].fq, exp[1].fq
     st.tables[tgt] = (describe_rows(MI_COLS, cluster=["txn_date", "txn_id"]), MI_PROPS)
-    st.tables[stg] = (describe_rows(MI_COLS + [("_h2mi_change", "string"), ("_h2mi_batch_id", "string")],
-                                    parts=["_h2mi_batch_id"]), [["format-version", "2"]])
+    st.tables[stg] = (describe_rows(MI_COLS + STG_EXTRA, parts=["_h2mi_batch_id"]), [["format-version", "2"]])
     assert [x.action for x in d.plan_tables(st, exp)] == ["NO-OP", "NO-OP"]
 
 
@@ -133,7 +133,7 @@ def test_drift_on_dropped_column_type_change_and_layout(keyed):
 def test_spec_guard_catches_replace_table_over_irc(keyless):
     """L-17 shape: a V1 overwrite over IRC REPLACEs the table: same columns, no partition spec, v2 instead of v3."""
     exp = d.expected_tables(keyless, plans([("id", "bigint"), ("dt", "string")]))
-    assert len(exp) == 1 and exp[0].spec == d.Spec(3, ("dt",), ())
+    assert [x.role for x in exp] == ["target", "staging"] and exp[0].spec == d.Spec(3, ("dt",), ())
     good = d.live_from_rows(exp[0].fq, describe_rows([("id", "bigint"), ("dt", "string")], parts=["dt"]),
                             [["format-version", "3"]])
     d.assert_spec(exp[0].fq, exp[0].spec, good)
@@ -176,10 +176,11 @@ def test_auxiliary_statements(env, keyed, keyless):
     env.databricks.owner_group = "data-platform-owners"
     env.databricks.readers = ["analysts"]
     aux2 = ap.auxiliary(env, keyless)
-    assert [s.sql for s in aux2 if s.kind == "OWNER"] == [f"ALTER TABLE {keyless.target_fq} OWNER TO `data-platform-owners`"]
-    assert not any("__h2mi_stg" in s.sql for s in aux2)          # keyless: no staging table to grant on
-    assert aux2[-1].kind == "OWNER" and aux2[-2].kind == "TAG"   # owner last: ddl-admin keeps the right to grant
-    assert aux2[-3].sql.endswith("TO `analysts`")
+    assert [s.sql for s in aux2 if s.kind == "OWNER"] == [
+        f"ALTER TABLE {o} OWNER TO `data-platform-owners`" for o in (keyless.target_fq, g.staging_name(keyless.target_fq))]
+    assert any("__h2mi_stg_clicks_raw" in s.sql for s in aux2 if s.kind == "GRANT")   # keyless tables stage too
+    assert [a.kind for a in aux2[-3:]] == ["TAG", "OWNER", "OWNER"]   # owner last: ddl-admin keeps the right to grant
+    assert aux2[-4].sql.endswith("TO `analysts`")
     env.principals.sync.pop("events")
     with pytest.raises(BlockedError, match="no sync principal"):
         ap.auxiliary(env, keyless)
@@ -194,6 +195,8 @@ def _apply(st, log, e, env, exp, **kw):
 def test_apply_is_idempotent_and_records_manifest(env, keyless, tmp_path):
     exp = d.expected_tables(keyless, plans([("id", "bigint"), ("dt", "string")]))
     st, log = FakeStmts(), ap.JsonlDdlEventLog(tmp_path / "ddl_events.jsonl")
+    stg_live = (describe_rows([("id", "bigint"), ("dt", "string")] + STG_EXTRA, parts=["_h2mi_batch_id"]),
+                [["format-version", "3"]])
     dry = _apply(st, log, keyless, env, exp, dry_run=True)
     assert dry.count("DRY_RUN") == len(dry.events) and not [s for s in st.sql if not s.startswith(("DESCRIBE", "SHOW"))]
     first = _apply(st, log, keyless, env, exp)
@@ -203,6 +206,7 @@ def test_apply_is_idempotent_and_records_manifest(env, keyless, tmp_path):
     st.tables[exp[0].fq] = (describe_rows([("id", "bigint"), ("dt", "string")], parts=["dt"]),
                             [["format-version", "3"], ["delta.logRetentionDuration", "interval 30 days"],
                              ["delta.deletedFileRetentionDuration", "interval 7 days"]])
+    st.tables[exp[1].fq] = stg_live
     second = _apply(st, log, keyless, env, exp)
     assert second.count("APPLIED") == 0 and second.count("SKIPPED") == len(second.events)
     forced = _apply(st, log, keyless, env, exp, force_aux=True)
@@ -248,12 +252,14 @@ def test_tags_and_owner_quoting():
 KEYLESS_LIVE = (describe_rows([("id", "bigint"), ("dt", "string")], parts=["dt"]),
                 [["format-version", "3"], ["delta.logRetentionDuration", "interval 30 days"],
                  ["delta.deletedFileRetentionDuration", "interval 7 days"]])
+KEYLESS_STG_LIVE = (describe_rows([("id", "bigint"), ("dt", "string")] + STG_EXTRA, parts=["_h2mi_batch_id"]),
+                    [["format-version", "3"]])
 
 
 def test_recreated_table_gets_its_grants_again(env, keyless):
     """Review finding: a target dropped out of band and re-created must not skip grants / tags as 'already applied'."""
     exp = d.expected_tables(keyless, plans([("id", "bigint"), ("dt", "string")]))
-    st, log = FakeStmts(on_create={exp[0].fq: KEYLESS_LIVE}), ap.MemoryDdlEventLog()
+    st, log = FakeStmts(on_create={exp[0].fq: KEYLESS_LIVE, exp[1].fq: KEYLESS_STG_LIVE}), ap.MemoryDdlEventLog()
     _apply(st, log, keyless, env, exp)
     st.tables.pop(exp[0].fq)                                        # dropped outside h2mi
     again = _apply(st, log, keyless, env, exp)

@@ -17,8 +17,8 @@ Per cycle:
               (INI-02, INC-09). Order matters: committed in order, the watermark only moves forward.
     dropped = SYNCED partitions no longer in the HMS -> DROPPED (alert; delete only with propagate_partition_drops)
     skipped = never-synced partitions with no files (pre-created): nothing to write, and they do not move the HWM
-The bucketed hash-diff rung for sparse rewrites (INC-18) comes with the MERGE modes (WP5); until then a rewritten
-partition is replaced.
+              hash_diff         a partition rewritten in place, >= hash_diff_min_bytes: bucketed hash-diff + row-value
+                                replace on Databricks (sync.hash_diff, INC-18); upload = changed rows
 
 Every read is pinned to the files listed at planning time (`read_batch`): the SYNCED fingerprint is exactly what was
 written. A file that lands mid-copy is not read; the next cycle sees it as new (append_files). A planned file that
@@ -150,8 +150,12 @@ def partition_predicate(keys: list[str], partition_keys: list[str]) -> str:
 
 def plan_cycle(table_id: str, keys: list[str], listing: dict[str, tuple[str | None, list[FileStat]]],
                state: PartitionState, *, lookback: int, target_bytes: int, backfill: Iterable[str] = (),
-               target_partitioned_by: list[str] | None = None) -> HivePlan:
-    """`listing` = partition_key -> (location, visible files); for an unpartitioned table one key `__all__`."""
+               target_partitioned_by: list[str] | None = None, hash_diff_min_bytes: int | None = None) -> HivePlan:
+    """`listing` = partition_key -> (location, visible files); for an unpartitioned table one key `__all__`.
+
+    `hash_diff_min_bytes`: a partition that was rewritten in place (synced before, still has files) and is at least
+    this big goes to the bucketed hash-diff (sync.hash_diff, INC-18) instead of a replace; None disables it. The
+    hash-diff falls back to a replace itself when the change turns out dense."""
     if keys and [k.lower() for k in (target_partitioned_by or [])] != [k.lower() for k in keys]:
         raise BlockedError(f"{table_id}: hive-partition mode needs a target PARTITIONED BY the Hive keys {keys} "
                            f"(got {target_partitioned_by}; DDL-15)")
@@ -184,6 +188,9 @@ def plan_cycle(table_id: str, keys: list[str], listing: dict[str, tuple[str | No
             st.method = "partition_replace"
         else:
             st.method, st.new_files = classify_files(stats, last)
+            if (st.method == "partition_replace" and hash_diff_min_bytes is not None and fp.files
+                    and fp.bytes >= hash_diff_min_bytes):
+                st.method = "hash_diff"
         if not keys and st.method == "partition_replace":
             st.method = "table_replace"
         if st.reason == "new":
@@ -191,7 +198,7 @@ def plan_cycle(table_id: str, keys: list[str], listing: dict[str, tuple[str | No
         pending.append(st)
     dropped = sorted(set(synced) - set(names) - {ALL}, key=order_key)
     batches = []
-    for method in ("append_files", "partition_replace", "table_replace"):
+    for method in ("append_files", "hash_diff", "partition_replace", "table_replace"):
         group = sorted((p for p in pending if p.method == method), key=lambda p: order_key(p.partition_key))
         by_key = {p.partition_key: p for p in group}
         for run in pack_ordered([(p.partition_key, max(p.bytes_to_send, 1)) for p in group], target_bytes):

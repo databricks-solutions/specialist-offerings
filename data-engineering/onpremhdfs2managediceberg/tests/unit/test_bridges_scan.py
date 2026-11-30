@@ -123,9 +123,10 @@ def test_cli_ddl_plan_and_apply_online(examples, tmp_path, capsys, monkeypatch):
     rec = _rec(table_id="hive_db.clicks_raw", schema=json.dumps([{"name": "id", "type": "bigint", "comment": None},
                                                                   {"name": "dt", "type": "string", "comment": None}]))
     inv = _inventory_dir(tmp_path, rec)
-    from tests.unit.test_ddl_diff_apply import KEYLESS_LIVE
+    from tests.unit.test_ddl_diff_apply import KEYLESS_LIVE, KEYLESS_STG_LIVE
 
-    st = FakeStmts(on_create={"<uc_catalog>.events.clicks_raw": KEYLESS_LIVE})
+    st = FakeStmts(on_create={"<uc_catalog>.events.clicks_raw": KEYLESS_LIVE,
+                              "<uc_catalog>.events.__h2mi_stg_clicks_raw": KEYLESS_STG_LIVE})
     monkeypatch.setattr(cli, "_statements", lambda env, run_id: st)
     assert cli.main(["--json", "ddl", "plan", "--env", env, "--table", table, "--inventory", inv]) == 0
     doc = json.loads(capsys.readouterr().out)
@@ -138,7 +139,8 @@ def test_cli_ddl_plan_and_apply_online(examples, tmp_path, capsys, monkeypatch):
     assert cli.main(["--json", "ddl", "apply", "--dry-run", "--env", env, "--table", table, "--inventory", inv,
                      "--state-dir", state]) == 0
     doc = json.loads(capsys.readouterr().out)                       # pure JSON on --dry-run --json
-    assert doc["tables"][0]["actions"] == {"<uc_catalog>.events.clicks_raw": "NO-OP"}
+    assert doc["tables"][0]["actions"] == {"<uc_catalog>.events.clicks_raw": "NO-OP",
+                                           "<uc_catalog>.events.__h2mi_stg_clicks_raw": "NO-OP"}
 
 
 def test_union_only_bridge_still_pins_utc():

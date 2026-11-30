@@ -125,7 +125,7 @@ def _check_layout_columns(e, plans: list[ColumnPlan]) -> None:
 
 
 def expected_tables(e, plans: list[ColumnPlan], comment: str | None = None) -> list[ExpectedTable]:
-    """The target, plus its staging table when the table has keys (the MERGE modes, §8.3 step 4). `e` is an
+    """The target plus its staging table (§8.3 step 4; every table, see generate.staging_table_ddl). `e` is an
     EffectiveTable; `comment` is the HMS table comment (DDL-09)."""
     _check_layout_columns(e, plans)
     t = e.table
@@ -135,12 +135,11 @@ def expected_tables(e, plans: list[ColumnPlan], comment: str | None = None) -> l
                          g.create_table_ddl(e.target_fq, plans, cluster_by=cb, partitioned_by=pb,
                                             format_version=e.format_version, retention=e.retention,
                                             comment=comment or None))]
-    if t.keys:
-        stg = g.staging_name(e.target_fq)
-        stg_cols = plans + [ColumnPlan(n, typ, typ, quote(n), "pass") for n, typ in g.STAGING_COLS]
-        out.append(ExpectedTable(stg, "staging", stg_cols, Spec.of(e.format_version, ["_h2mi_batch_id"]),
-                                 {"format-version": str(e.format_version)},
-                                 g.staging_table_ddl(e.target_fq, plans, e.format_version)))
+    stg = g.staging_name(e.target_fq)
+    stg_cols = plans + [ColumnPlan(n, typ, typ, quote(n), "pass") for n, typ in g.STAGING_COLS]
+    out.append(ExpectedTable(stg, "staging", stg_cols, Spec.of(e.format_version, ["_h2mi_batch_id"]),
+                             {"format-version": str(e.format_version)},
+                             g.staging_table_ddl(e.target_fq, plans, e.format_version)))
     return out
 
 

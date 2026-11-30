@@ -96,7 +96,7 @@ def auxiliary(env, e, mode: str | None = None) -> list[Statement]:
     sp = env.principals.sync.get(t.domain)
     if sp is None:
         raise BlockedError(f"{t.source}: no sync principal for domain {t.domain!r} in env.yaml (DDL-08, D6)")
-    fq, staged = e.target_fq, bool(t.keys)
+    fq, staged = e.target_fq, True                         # every table has a staging table (row-value replace)
     objs = [fq] + ([g.staging_name(fq)] if staged else [])
     out = [Statement("GRANT", fq, s) for s in g.grants(fq, sp.client_id, [*env_db.readers, *t.readers], staged)]
     out.append(Statement("TAG", fq, g.tags(fq, {"source_system": "hive_metastore", "source": t.source.lower(),

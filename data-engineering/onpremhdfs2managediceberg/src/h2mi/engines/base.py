@@ -15,7 +15,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Protocol
 
-METHODS = ("append", "append_files", "partition_replace", "table_replace")
+METHODS = ("append", "append_files", "partition_replace", "table_replace", "hash_diff", "upsert", "row_value_replace",
+           "slice_replace")      # the last four run through sync.staging.apply_batch, not onprem-push
 
 
 @dataclass

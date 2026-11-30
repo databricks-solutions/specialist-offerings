@@ -132,7 +132,7 @@ def test_batch_plans_carry_all_tags():
                         new_id=lambda: "b9")
     assert bf[0][0].to_wm == "backfill" and bf[0][0].kind == "BACKFILL"
     with pytest.raises(ValueError):
-        BatchPlan("t", "c.s.t", "m", "b", 1, None, None, method="merge")
+        BatchPlan("t", "c.s.t", "m", "b", 1, None, None, method="nope")
 
 
 SNAPS = parse_snapshots([
@@ -349,3 +349,17 @@ def test_engine_outcomes_by_tag():
         OnPremPush(_FakeSpark(fail={"msg": "CommitStateUnknownException: 504"})).run_batch(_bp(), ctx)
     with pytest.raises(RuntimeError, match="schema mismatch"):
         OnPremPush(_FakeSpark(fail={"msg": "schema mismatch"})).run_batch(_bp(), ctx)
+
+
+
+def test_rewritten_big_partition_goes_to_hash_diff():
+    st = hp.MemoryPartitionState()
+    st.mark_synced("db.t", plan(L0, st).pending)
+    rewritten = dict(L0)
+    rewritten["dt=2026-10-03"] = (L0["dt=2026-10-03"][0], [f("dt=2026-10-03/z", 31, 900)])
+    p = plan(rewritten, st, hash_diff_min_bytes=30)
+    assert [m for m, _ in p.batches] == ["hash_diff"]
+    assert [m for m, _ in plan(rewritten, st, hash_diff_min_bytes=100).batches] == ["partition_replace"]
+    late = dict(L0)
+    late["dt=2026-10-03"] = (L0["dt=2026-10-03"][0], L0["dt=2026-10-03"][1] + [f("dt=2026-10-03/n", 1, 900)])
+    assert [m for m, _ in plan(late, st, hash_diff_min_bytes=1).batches] == ["append_files"]   # append beats hash-diff

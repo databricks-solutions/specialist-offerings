@@ -16,7 +16,7 @@ DENYLIST = {"schema.name-mapping.default", "delta.enableChangeDataFeed", "gc.ena
 MOR_PROPS = {"write.merge.mode": "merge-on-read", "write.update.mode": "merge-on-read",
              "write.delete.mode": "merge-on-read"}
 STAGING_PREFIX = "__h2mi_stg_"
-STAGING_COLS = [("_h2mi_change", "STRING"), ("_h2mi_batch_id", "STRING")]
+STAGING_COLS = [("_h2mi_change", "STRING"), ("_h2mi_row_hash", "BIGINT"), ("_h2mi_batch_id", "STRING")]
 
 
 def check_denylist(props: dict[str, str]) -> None:
@@ -72,7 +72,9 @@ def staging_name(fq_target: str) -> str:
 
 
 def staging_table_ddl(fq_target: str, cols: list[ColumnPlan], format_version: int = 3) -> str:
-    """Per-table staging table for the MERGE modes (§8.3 step 4, INC-08): same columns + change kind + batch id."""
+    """Per-table staging table for the MERGE-family restates (§8.3 step 4, INC-08, INC-18): same columns + change kind
+    + canonical row hash (row-value replace / hash-diff) + batch id. Every table has one: keyless tables restate
+    sparse changes by row-value replace through it."""
     return (f"CREATE TABLE IF NOT EXISTS {staging_name(fq_target)} (\n  {_columns(cols, STAGING_COLS)}\n) USING ICEBERG"
             f"\nPARTITIONED BY ({quote('_h2mi_batch_id')})"
             f"\nTBLPROPERTIES ({_props({'format-version': str(format_version)})})")

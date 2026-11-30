@@ -12,7 +12,7 @@ It runs on-prem as a PySpark application (`spark-submit` on YARN), talks to Data
 | [`docs/process_flow.md`](docs/process_flow.md) | mermaid views: table lifecycle, one sync cycle, apply-method ladder, cycle states, reconciliation, what crosses the network |
 | [`docs/implementation_plan.md`](docs/implementation_plan.md) | work packages WP1-WP10 with IDs closed, acceptance tests, estimates, two-engineer schedule, milestones M1-M4, the customer decisions needed |
 
-## Status: WP1 – WP4 (v0.1.0.dev0)
+## Status: WP1 – WP5 (v0.1.0.dev0)
 
 The repository holds the design, the package laid out as design §4.1, and the modules below. Placeholders cite the
 design section in their docstring. Progress per work package: [`docs/implementation_plan.md`](docs/implementation_plan.md) §1.
@@ -32,7 +32,8 @@ design section in their docstring. Progress per work package: [`docs/implementat
 | Canonical row encoding, fingerprints, commit tags, Statement API wrapper | implemented, partly tested | `h2mi.validate.canonical`, `h2mi.audit.tagging`, `h2mi.dbx` |
 | CLI: `version`, `config check`, `inventory`, `scan`, `bridge`, `ddl plan`, `ddl apply` | implemented, tested | `h2mi.cli` |
 | **State store** `h2mi_ctl`: event schemas, HDFS spool + one append per table per run, crash replay (exactly once), derived cycle state / watermark / restore point, partition state for hive-partition; **leases** (atomic create, setTimes heartbeat, stale takeover, fence); **UC mirror** (idempotent, never fails a cycle); control-table maintenance; run context | implemented, unit + local-Spark integration tested; 🔵 L-8 / L-9 on the rig | `h2mi.state`, `h2mi.audit.run_context` |
-| MERGE modes (upsert, mor, hash-diff), validation tiers, restore, jobs, `load` / `sync` / `status` / `mirror` CLI | **placeholders** | see docstrings |
+| **MERGE modes**: iceberg-upsert (changelog → net per key), iceberg-mor (touched partitions → keyed / keyless snapshot-diff), Hive bucketed hash-diff; tagged staging, upsert / row-value replace / slice replace statements (same SQL on DBSQL and on-prem), executor routing from `<tgt>.files` metadata, reconcile re-MERGE | implemented, unit + local-Spark integration tested (on-prem executor standing in for the warehouse); 🔵 Statement-API run, L-13 / L-15 on the rig | `h2mi.sync.staging`, `h2mi.sync.iceberg_upsert`, `h2mi.sync.iceberg_mor`, `h2mi.sync.hash_diff`, `h2mi.planner.executor` |
+| Validation tiers, restore, jobs, `load` / `sync` / `status` / `mirror` CLI | **placeholders** | see docstrings |
 
 ## Quickstart
 

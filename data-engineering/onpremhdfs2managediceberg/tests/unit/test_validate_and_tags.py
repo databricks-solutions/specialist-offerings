@@ -6,10 +6,15 @@ from h2mi.validate.canonical import canonical_sql, row_hash_sql
 
 
 def test_canonical_forms():
-    assert canonical_sql("`d`", "decimal(12,2)").startswith("coalesce(CAST(CAST(`d` * POW(10, 2) AS DECIMAL(38,0))")
+    # exact (no DOUBLE intermediate) and independent of the session time zone (WP5 review)
+    assert canonical_sql("`d`", "decimal(18,2)").startswith("coalesce(CAST(CAST(`d` AS STRING) AS STRING)")
+    assert "POW(" not in canonical_sql("`d`", "decimal(38,10)")
     assert "unix_micros(`ts`)" in canonical_sql("`ts`", "timestamp")
-    assert "yyyy-MM-dd HH:mm:ss.SSSSSS" in canonical_sql("`ts`", "timestamp_ntz")
-    assert "array_sort(map_entries(`m`))" in canonical_sql("`m`", "map<string,int>")
+    assert "CAST(`ts` AS STRING)" in canonical_sql("`ts`", "timestamp_ntz") and "date_format" not in \
+        canonical_sql("`ts`", "timestamp_ntz") + canonical_sql("`d`", "date")
+    m = canonical_sql("`m`", "map<string,int>")
+    assert "array_sort(map_entries(`m`))" in m and "'timeZone', 'UTC'" in m
+    assert "'timeZone', 'UTC'" in canonical_sql("`s`", "struct<t:timestamp>")
     assert canonical_sql("`s`", "string").endswith("'\\u0000N')")
     rh = row_hash_sql([("`a`", "int"), ("`b`", "string")])
     assert rh.startswith("xxhash64(concat_ws('\\u001F', ") and rh.count("coalesce(") == 2

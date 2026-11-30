@@ -40,7 +40,7 @@ def test_layout_and_denylist_guards():
 def test_staging_table_and_grants():
     ddl = g.staging_table_ddl("c.s.t", COLS)
     assert "CREATE TABLE IF NOT EXISTS c.s.__h2mi_stg_t (" in ddl
-    assert "`_h2mi_change` STRING,\n  `_h2mi_batch_id` STRING" in ddl
+    assert "`_h2mi_change` STRING,\n  `_h2mi_row_hash` BIGINT,\n  `_h2mi_batch_id` STRING" in ddl
     assert "PARTITIONED BY (`_h2mi_batch_id`)" in ddl
     gr = g.grants("c.s.t", "sp-app-id", readers=["analysts"])
     assert gr[0] == "GRANT USE CATALOG ON CATALOG c TO `sp-app-id`"
