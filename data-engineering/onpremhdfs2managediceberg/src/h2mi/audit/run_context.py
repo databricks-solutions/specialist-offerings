@@ -37,12 +37,12 @@ class RunContext:
     char_padding: str | None = None
     h2mi_version: str = __version__
 
-    def event(self, status: str, details: str | None = None) -> dict:
+    def event(self, status: str, details: str | None = None, table_id: str | None = None) -> dict:
         from ..state.events import event
 
         d = asdict(self)
         d.pop("run_id")
-        return event("run_events", self.run_id, status=status, details=details, **d)
+        return event("run_events", self.run_id, status=status, details=details, table_id=table_id, **d)
 
 
 def _ugi(spark) -> tuple[str | None, str | None]:

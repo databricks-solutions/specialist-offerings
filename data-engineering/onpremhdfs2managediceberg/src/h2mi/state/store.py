@@ -183,13 +183,19 @@ FROM {ctl}.v_cycle_state c WHERE status = 'VERIFIED'
                   AND c.cycle_id >= r.cycle_id AND c.first_event_ts < r.last_event_ts)
 GROUP BY table_id""",
     "v_runs": """
-SELECT run_id, min_by(command, event_ts) AS command, max_by(status, event_ts) AS status,
-       min(event_ts) AS started_at, CASE WHEN max_by(status, event_ts) <> 'STARTED' THEN max(event_ts) END AS finished_at,
+SELECT run_id, min_by(command, event_ts) AS command,
+       CASE WHEN count_if(status = 'FAILED') > 0 THEN 'FAILED'
+            WHEN count_if(status = 'SUCCEEDED') > 0 THEN 'SUCCEEDED' ELSE 'STARTED' END AS status,
+       min(event_ts) AS started_at, CASE WHEN count_if(status <> 'STARTED') > 0 THEN max(event_ts) END AS finished_at,
        min_by(kerberos_principal, event_ts) AS kerberos_principal, min_by(os_user, event_ts) AS os_user,
        min_by(host, event_ts) AS host, min_by(yarn_app_id, event_ts) AS yarn_app_id,
        min_by(scheduler_run_id, event_ts) AS scheduler_run_id, min_by(egress_ip, event_ts) AS egress_ip,
-       min_by(sync_sp, event_ts) AS sync_sp
+       min_by(sync_sp, event_ts) AS sync_sp, min_by(ddl_sp, event_ts) AS ddl_sp
 FROM {ctl}.run_events GROUP BY run_id""",
+    "v_table_runs": """
+SELECT table_id, run_id, min_by(command, event_ts) AS command, max_by(status, event_ts) AS status,
+       max_by(details, event_ts) AS details, max(event_ts) AS at
+FROM {ctl}.run_events WHERE table_id IS NOT NULL GROUP BY table_id, run_id""",
 }
 
 

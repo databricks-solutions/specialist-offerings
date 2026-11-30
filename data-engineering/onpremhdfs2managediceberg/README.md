@@ -10,9 +10,10 @@ It runs on-prem as a PySpark application (`spark-submit` on YARN), talks to Data
 | [`docs/requirements.md`](docs/requirements.md) | the requirement set, area-prefixed IDs (`SCP`, `ARC`, `INC`, `VAL`, ...), lab evidence, test backlog |
 | [`docs/technical_design.md`](docs/technical_design.md) | the design: decisions D1-D12, components, state model, sync modes, validation tiers, risks |
 | [`docs/process_flow.md`](docs/process_flow.md) | mermaid views: table lifecycle, one sync cycle, apply-method ladder, cycle states, reconciliation, what crosses the network |
+| [`docs/runbook.md`](docs/runbook.md) | install, configure, onboard a table, run, read the dashboard, recover from every FAILED / BLOCKED cause |
 | [`docs/implementation_plan.md`](docs/implementation_plan.md) | work packages WP1-WP10 with IDs closed, acceptance tests, estimates, two-engineer schedule, milestones M1-M4, the customer decisions needed |
 
-## Status: WP1 – WP7 (v0.1.0.dev0)
+## Status: WP1 – WP8 (v0.1.0.dev0)
 
 The repository holds the design, the package laid out as design §4.1, and the modules below. Placeholders cite the
 design section in their docstring. Progress per work package: [`docs/implementation_plan.md`](docs/implementation_plan.md) §1.
@@ -35,7 +36,8 @@ design section in their docstring. Progress per work package: [`docs/implementat
 | **MERGE modes**: iceberg-upsert (changelog → net per key), iceberg-mor (touched partitions → keyed / keyless snapshot-diff), Hive bucketed hash-diff; tagged staging, upsert / row-value replace / slice replace statements (same SQL on DBSQL and on-prem), executor routing from `<tgt>.files` metadata, reconcile re-MERGE | implemented, unit + local-Spark integration tested (on-prem executor standing in for the warehouse); 🔵 Statement-API run, L-13 / L-15 on the rig | `h2mi.sync.staging`, `h2mi.sync.iceberg_upsert`, `h2mi.sync.iceberg_mor`, `h2mi.sync.hash_diff`, `h2mi.planner.executor` |
 | **Validation**: one-pass source fingerprint (`observe`), tier M from commit metadata (gates VALIDATED), L2 scoped to the commit's files / changed keys / scope (VERIFIED), L2-full per partition, drill-down to buckets and keys, rotating L2 sample; **restore** to the last VERIFIED cycle (RESTORE via the Statement API, voids later cycles) | implemented, unit + local-Spark integration tested; 🔵 L-3 (hash equality OSS Spark vs DBSQL) on a UC sandbox | `h2mi.validate`, `h2mi.dbx.restore` |
 | **Cycle engine + CLI**: `load`, `sync`, `backfill`, `reconcile`, `validate`, `restore`, `status`, `mirror`, `state maintain`, `doctor`; reconcile from durable state (kill-anywhere safe), spec guard + additive drift ALTER, historical resume per slice, staging cleared after VALIDATED, one JSON result per run, `--dry-run` previews | implemented; chaos-tested on local Spark (kill at every transition); 🔵 the live wiring (`runtime.open_table`) on the rig | `h2mi.sync.cycle`, `h2mi.runtime`, `h2mi.doctor`, `h2mi.cli` |
-| Observability (dashboards, alerts, runbook), packaging, phase 2 (`cloud-landing`, jobs) | **placeholders** (WP8, WP9, phase 2) | see docstrings |
+| **Observability**: dashboard + SQL alert queries on the mirror, `v_audit_attribution`, `h2mi mirror --create`; **[runbook](docs/runbook.md)** | implemented; queries run on Spark over mirror-shaped tables; 🔵 dashboard build + alerts on the workspace, L-4 | `h2mi.audit.views` |
+| Packaging (wheel + conda-pack, spark-submit templates), vault provider, phase 2 (`cloud-landing`, jobs) | **placeholders** (WP9, phase 2) | see docstrings |
 
 ## Quickstart
 

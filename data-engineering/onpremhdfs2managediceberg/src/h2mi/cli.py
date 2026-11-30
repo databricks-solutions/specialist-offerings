@@ -320,7 +320,9 @@ def _ddl_apply(a) -> int:
 
 # ------------------------------------------------------------------------------------------------ cluster commands
 def _prepare_tables(a, env, spark, run_id):
-    """Fresh inventory of each configured source (raw HMS types, D4) -> scan -> TableContext + expected DDL."""
+    """Fresh inventory of each configured source (raw HMS types, D4) -> scan -> TableContext + expected DDL.
+    Yields (effective, ctx | None, expected | None, problem | None) per table; one table's problem never stops the
+    others."""
     from .config import effective, load_table
     from .config.loader import check_collisions
     from .ddl.diff import expected_tables
@@ -331,16 +333,33 @@ def _prepare_tables(a, env, spark, run_id):
     check_collisions(effs)
     recs = {inv.record.table_id: inv.record
             for inv in _inventory_run(env, spark, (), [e.table.source for e in effs], run_id)}
-    out = []
     for e in effs:
-        rec = recs[e.table.source.lower()]
-        r = scan_record(rec, e.table, e.char_policy)
-        if not r.loadable:
-            out.append((e, None, None, r))
-            continue
-        out.append((e, build_context(e, rec, r.plans, defaults=env.defaults),
-                    expected_tables(e, r.plans, rec.table_comment)[0], r))
-    return out
+        try:
+            rec = recs[e.table.source.lower()]
+            r = scan_record(rec, e.table, e.char_policy)
+            if not r.loadable:
+                yield e, None, None, BlockedError("; ".join(r.blockers) or "REDESIGN / BLOCK columns: run `h2mi scan`")
+                continue
+            yield (e, build_context(e, rec, r.plans, defaults=env.defaults),
+                   expected_tables(e, r.plans, rec.table_comment)[0], None)
+        except Exception as ex:  # noqa: BLE001
+            yield e, None, None, ex
+
+
+def _registry_row(e, ctx):
+    from .state import events as ev
+
+    t = e.table
+    return ev.event("table_registry", "", table_id=ctx.table_id, target=e.target_fq, domain=t.domain, engine=e.engine,
+                    mode=t.mode, config_hash=e.config_hash, lifecycle="ACTIVE", format_version=e.format_version,
+                    partitioned_by=list(t.layout.partitioned_by or []), cluster_by=list(t.layout.cluster_by or []))
+
+
+def _post_commit_failure(reconciled: list[str]) -> bool:
+    """Exit 2 only for a real mismatch after a commit; closing a crashed run's unstarted / uncommitted cycle is
+    self-healing, not a page."""
+    return any(r.endswith("FAILED") and "PLANNED" not in r for r in reconciled) or \
+        any("FAILED(re-MERGE" in r for r in reconciled)
 
 
 def _cycle_cmd(a) -> int:
@@ -359,65 +378,98 @@ def _cycle_cmd(a) -> int:
     set_context(run_id=run_id, command=a.cmd)
     spark = _spark(env, f"h2mi-{a.cmd}")
     rc, results = EXIT_OK, []
-    for e, ctx, expected, scan in _prepare_tables(a, env, spark, run_id):
-        if ctx is None:
-            results.append({"table_id": scan.table_id, "blocked": "; ".join(scan.blockers) or "REDESIGN / BLOCK columns"})
-            rc = max(rc, EXIT_BLOCKED)
-            continue
+    cmd_store = None                                       # for failures outside a table's lease (scan, setup)
+    dry = a.dry_run and a.cmd != "restore"
+
+    def record_failure(rctx, table_id, label, ex, store):
+        nonlocal cmd_store
+        if dry:
+            return
+        target = store
+        if target is None:
+            if cmd_store is None:
+                cmd_store = _state_open(env, spark, run_id)[1]
+            target = cmd_store
+        try:
+            target.append_rows("run_events", [rctx.event("FAILED", details=f"{label}: {ex}"[:2000], table_id=table_id)])
+            target.flush()
+        except Exception:  # noqa: BLE001  never mask the original failure
+            pass
+
+    for e, ctx, expected, problem in _prepare_tables(a, env, spark, run_id):
+        tid = e.table.source.lower()
+        sync_sp = env.principals.sync.get(e.table.domain)
         rctx = capture(a.cmd, spark=spark, env=env, config_hash=e.config_hash,
-                       sync_sp=env.principals.sync[e.table.domain].client_id if e.table.domain in env.principals.sync
-                       else None, scheduler_env=env.audit.scheduler_run_id_env, egress_ip=env.audit.egress_ip,
-                       run_id=run_id)
+                       sync_sp=sync_sp.client_id if sync_sp else None, scheduler_env=env.audit.scheduler_run_id_env,
+                       egress_ip=env.audit.egress_ip, run_id=run_id)
+        if problem is not None:
+            label = "BLOCKED" if isinstance(problem, BlockedError) else type(problem).__name__
+            results.append({"table_id": tid, "error": f"{label}: {problem}"})
+            rc = max(rc, getattr(problem, "exit_code", EXIT_ERROR))
+            record_failure(rctx, tid, label, problem, None)
+            continue
         store = None
         try:
-            with open_table(env, e, spark, run_id, expected=expected, auto_restore=a.auto_restore,
-                            dry_run=a.dry_run and a.cmd != "restore", principal=rctx.kerberos_principal) as o:
+            with open_table(env, e, spark, run_id, expected=expected, auto_restore=a.auto_restore, dry_run=dry,
+                            principal=rctx.kerberos_principal) as o:
                 store = o.services.store
-                store.append_rows("run_events", [rctx.event("STARTED")])
+                store.append_rows("run_events", [rctx.event("STARTED", table_id=tid)])
+                store.append_rows("table_registry", [_registry_row(e, ctx)])
                 tr = TableRun(ctx, o.services, run_id)
+                failed = False
                 if a.cmd == "restore":
                     results.append(_restore(a, env, ctx, o.services, run_id))
-                elif a.dry_run:
+                elif dry:
                     results.append({"dry_run": True, **tr.preview()})
                 elif a.cmd == "validate":
                     rec = tr.reconcile()
-                    l2 = tr.l2_pending()
-                    results.append({"table_id": ctx.table_id, "reconciled": rec, "l2": [
-                        {"cycle_id": c, "status": s_, "detail": d} for c, s_, d in l2]})
-                    if any(s_ == "FAILED" for _, s_, _ in l2):
-                        rc = max(rc, EXIT_VALIDATION_MISMATCH)
+                    doc = {"table_id": tid, "reconciled": rec}
+                    if a.full:
+                        o2 = tr.l2_full()
+                        doc["l2_full"] = {"match": o2.match, "mismatches": o2.mismatches[:20]}
+                        failed = not o2.match
+                    else:
+                        l2 = tr.l2_pending()
+                        doc["l2"] = [{"cycle_id": c, "status": s_, "detail": d} for c, s_, d in l2]
+                        failed = any(s_ == "FAILED" for _, s_, _ in l2)
+                    results.append(doc)
                 else:
-                    if a.cmd == "load" and store.watermark(ctx.table_id) is not None:
-                        raise BlockedError(f"{ctx.table_id}: already loaded (watermark exists); use `h2mi sync`")
+                    if a.cmd == "load":
+                        if getattr(a, "restart", False):
+                            results.append({"table_id": tid, "restart": tr.restart(truncate_target=a.truncate_target)})
+                        elif tr.historical_complete():
+                            raise BlockedError(f"{tid}: the historical load is complete; use `h2mi sync` (or "
+                                               "`h2mi load --restart --truncate-target` to start over)")
                     summary = tr.sync(backfill=getattr(a, "partitions", None) or (),
                                       reconcile_only=a.cmd == "reconcile")
                     results.append(run_result(summary, run_id))
-                    if any(s_ == "FAILED" for _, _, s_ in summary.cycles) or \
-                            any("FAILED" in r for r in summary.reconciled):
-                        rc = max(rc, EXIT_VALIDATION_MISMATCH)
-                store.append_rows("run_events", [rctx.event("SUCCEEDED")])
-                if not a.dry_run:
-                    store.flush()
-                    m = uc_mirror.mirror(spark, ctl=f"hms.{env.state.hms_database}",
-                                         mirror_ctl=f"uc.{env.state.uc_mirror_schema}")
-                    if not m.ok:
-                        results[-1]["mirror_errors"] = m.errors          # never fails the run (§7.4)
+                    failed = any(s_ == "FAILED" for _, _, s_ in summary.cycles) or \
+                        _post_commit_failure(summary.reconciled)
+                if failed:
+                    rc = max(rc, EXIT_VALIDATION_MISMATCH)
+                store.append_rows("run_events", [rctx.event(
+                    "FAILED" if failed else "SUCCEEDED", details="VALIDATION_MISMATCH" if failed else None, table_id=tid)])
         except LeaseHeldError as ex:
-            results.append({"table_id": e.table.source.lower(), "lease_held": str(ex)})
+            results.append({"table_id": tid, "lease_held": str(ex)})
             rc = max(rc, EXIT_LEASE_HELD)
-        except BlockedError as ex:
-            results.append({"table_id": e.table.source.lower(), "blocked": str(ex)})
-            rc = max(rc, EXIT_BLOCKED)
-        except H2miError as ex:                       # SourceChanged, UnknownCommitOutcome, SourceSnapshotExpired, ...
-            results.append({"table_id": e.table.source.lower(), "error": f"{type(ex).__name__}: {ex}"})
-            rc = max(rc, ex.exit_code)
-            if store is not None and not a.dry_run:
-                try:
-                    store.append_rows("run_events", [rctx.event("FAILED", details=str(ex)[:2000])])
-                    store.flush()
-                except Exception:  # noqa: BLE001
-                    pass
-    print(json.dumps({"run_id": run_id, "command": a.cmd, "results": results}, indent=2, default=str))
+        except Exception as ex:  # noqa: BLE001  BLOCKED, SourceChanged, UnknownCommitOutcome, Py4J, ...: next table
+            label = "BLOCKED" if isinstance(ex, BlockedError) else type(ex).__name__
+            results.append({"table_id": tid, "error": f"{label}: {ex}"})
+            rc = max(rc, ex.exit_code if isinstance(ex, H2miError) else EXIT_ERROR)
+            record_failure(rctx, tid, label, ex, store)
+    if cmd_store is not None:
+        cmd_store.flush()
+    if not dry and a.cmd != "restore":                     # the mirror runs after every command, errors included
+        try:
+            m = uc_mirror.mirror(spark, ctl=f"hms.{env.state.hms_database}",
+                                 mirror_ctl=f"uc.{env.state.uc_mirror_schema}")
+            mirror_errors = m.errors
+        except Exception as ex:  # noqa: BLE001  never fails the run (§7.4)
+            mirror_errors = {"*": str(ex)[:300]}
+    else:
+        mirror_errors = {}
+    print(json.dumps({"run_id": run_id, "command": a.cmd, "results": results, "mirror_errors": mirror_errors},
+                     indent=2, default=str))
     return rc
 
 
@@ -481,16 +533,39 @@ def _mirror(a) -> int:
     from .state import uc_mirror
 
     env = load_env(a.env)
+    since = datetime.fromisoformat(a.since) if a.since else None
+    ctl = f"{env.databricks.uc_catalog}.{env.state.uc_mirror_schema}"
+    if a.print_sql:
+        from .audit.views import alert_sql, dashboard_sql
+
+        sla = env.defaults.staleness_sla_hours
+        print(json.dumps({"dashboard": dashboard_sql(ctl, sla), "alerts": alert_sql(ctl, sla)}, indent=2))
+        return EXIT_OK
+    if a.dry_run or a.create:
+        from .audit.views import audit_view_statements
+
+        stmts = uc_mirror.mirror_statements(env.databricks.uc_catalog, env.state.uc_mirror_schema,
+                                            [sp.client_id for sp in env.principals.sync.values()]) + \
+            audit_view_statements(ctl)
+        if a.dry_run:
+            print(json.dumps({"dry_run": True, "statements": stmts}, indent=2))
+            return EXIT_OK
+        from .runtime import new_run_id
+
+        ddl = _statements(env, new_run_id())                     # ddl-admin creates the mirror (D9)
+        done, failed = 0, []
+        for x in stmts:
+            try:
+                ddl.execute(x)
+                done += 1
+            except Exception as ex:  # noqa: BLE001  e.g. no SELECT on system.access.audit: the rest still applies
+                failed.append({"statement": x[:120], "error": str(ex)[:300]})
+        print(json.dumps({"executed": done, "failed": failed}, indent=2))
+        return EXIT_OK if not failed else EXIT_ERROR
     spark = _spark(env, "h2mi-mirror")
-    dom = a.domain or next(iter(env.principals.sync))
-    sp = env.principals.sync[dom]
+    sp = env.principals.sync[a.domain or next(iter(env.principals.sync))]
     attach_uc(spark, env.databricks.host, env.databricks.uc_catalog, env.databricks.region,
               sp_credential(sp.client_id, sp.client_secret, region=env.databricks.region))
-    since = datetime.fromisoformat(a.since) if a.since else None
-    if a.dry_run:
-        print(json.dumps({"dry_run": True, "statements": uc_mirror.mirror_statements(env.databricks.uc_catalog,
-                                                                                     env.state.uc_mirror_schema)}))
-        return EXIT_OK
     r = uc_mirror.mirror(spark, ctl=f"hms.{env.state.hms_database}", mirror_ctl=f"uc.{env.state.uc_mirror_schema}",
                          since=since)
     print(json.dumps({"appended": r.appended, "errors": r.errors}, indent=2))
@@ -616,6 +691,11 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--partitions", nargs="+", required=True, help="Hive partition names, e.g. dt=2026-10-01")
         if name == "restore":
             p.add_argument("--to-cycle", type=int)
+        if name == "load":
+            p.add_argument("--restart", action="store_true", help="start the historical load over (voids all cycles)")
+            p.add_argument("--truncate-target", action="store_true", help="with --restart: empty the target first")
+        if name == "validate":
+            p.add_argument("--full", action="store_true", help="L2-full per partition (the cutover gate)")
     stt = sub.add_parser("status", help="current state from the control tables (§7.1)")
     stt.add_argument("--env", required=True)
     stt.add_argument("--table", nargs="+", required=True)
@@ -624,6 +704,8 @@ def build_parser() -> argparse.ArgumentParser:
     mi.add_argument("--since", help="ISO time: re-send events from here (idempotent)")
     mi.add_argument("--domain", help="sync SP domain to write the mirror as")
     mi.add_argument("--dry-run", action="store_true", help="print the ddl-admin mirror DDL")
+    mi.add_argument("--create", action="store_true", help="create the mirror tables + views + grants as ddl-admin")
+    mi.add_argument("--print-sql", action="store_true", help="the dashboard and alert queries (configured SLA)")
     sm = sub.add_parser("state", help="control-table maintenance (§7.2)").add_subparsers(dest="sub", required=True)
     smm = sm.add_parser("maintain")
     smm.add_argument("--env", required=True)

@@ -247,6 +247,7 @@ class MergeResult:
     estimate: dict = field(default_factory=dict)     # candidate_files / candidate_bytes / expected_download_bytes
     pre_snapshot_id: int | None = None
     observed: object = None                          # Metrics of the staged rows (tier M input), when observed
+    staged_bytes: int = 0                            # what was uploaded (NFR-10 throughput)
 
     def details(self) -> str:
         """What cycle_events.details keeps. Written BEFORE the statement runs (`record` hook of apply_batch), so
@@ -343,11 +344,12 @@ def apply_batch(spark, *, names: Names, uc_catalog: str, batch_id: str, tags: di
         raise BlockedError(f"unknown MERGE method {method}")
     try:
         staged_rows = int(hit["summary"].get("added-records", 0))
+        staged_bytes = int(hit["summary"].get("added-files-size", 0))
     except (TypeError, ValueError):
-        staged_rows = 0
+        staged_rows = staged_bytes = 0
     pre = current_snapshot(spark, names.target)
     res = MergeResult(batch_id, method, executor, sql, hit["snapshot_id"], None, staged_rows, estimate or {}, pre,
-                      observed)
+                      observed, staged_bytes)
     if record is not None:
         record(res.details())
     fence()

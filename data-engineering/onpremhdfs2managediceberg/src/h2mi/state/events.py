@@ -26,6 +26,7 @@ _T = [("table_id", "STRING")]
 
 SCHEMAS: dict[str, list[tuple[str, str]]] = {
     "run_events": _COMMON + [
+        ("table_id", "STRING"),                          # one run event per (run, table): per-table alerts / freshness
         ("command", "STRING"), ("status", "STRING"), ("env", "STRING"), ("h2mi_version", "STRING"),
         ("config_hash", "STRING"), ("kerberos_principal", "STRING"), ("real_user", "STRING"), ("os_user", "STRING"),
         ("host", "STRING"), ("yarn_app_id", "STRING"), ("scheduler_run_id", "STRING"), ("egress_ip", "STRING"),

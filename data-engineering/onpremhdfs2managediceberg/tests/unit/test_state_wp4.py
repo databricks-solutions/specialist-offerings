@@ -211,7 +211,9 @@ def test_maintain_and_mirror_statements():
         maintain.statements(orphan_days=1)
     assert maintain.run(None, st, dry_run=True)[0][1] == "DRY_RUN"
     ms = uc_mirror.mirror_statements("<uc_catalog>")
-    assert len(ms) == len(ev.TABLES) + 4 and ms[-1].startswith("CREATE OR REPLACE VIEW <uc_catalog>.h2mi_ctl.v_runs")
+    assert len(ms) == len(ev.TABLES) + 5 and ms[-1].startswith("CREATE OR REPLACE VIEW <uc_catalog>.h2mi_ctl.v_table_runs")
+    g = uc_mirror.mirror_statements("<uc_catalog>", sync_sps=["<sp>"])
+    assert "GRANT SELECT, MODIFY ON TABLE <uc_catalog>.h2mi_ctl.cycle_events TO `<sp>`" in g        # AUD-08
     assert "IN ('VALIDATED', 'VERIFIED')" in [m for m in ms if ".v_watermark AS" in m][0]
 
 

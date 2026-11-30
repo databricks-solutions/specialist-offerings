@@ -1046,6 +1046,11 @@ the lab's source builders) and the Hive 3.1.3 type repro.
   its slice plan with the first slice and resumes exactly that plan, then marks completion with an empty cycle;
   the MERGE path, ALTERs, staging clears and auto-restore are fenced like writes; `--dry-run` is read-only (no
   replay, no lease, no events); the lease is taken after every service is built and always released.
+- §9.4 observability (WP8): alerts are state conditions on the mirror, not time windows (events reach the mirror
+  late); freshness is the time since the table's last SUCCEEDED run over `table_registry`; run_events carry
+  `table_id` (one per run and table) and every failure path writes one (`BLOCKED:` / error class in details); the
+  mirror runs after every command; `load --restart --truncate-target` and `validate --full` are the recovery and
+  cutover commands; actual target-read bytes are not measured yet (only the D11 estimate, 🔵 NFR-11).
 - §8.10 the restore point is the highest VERIFIED cycle **below the lowest post-commit FAILED cycle** (a later cycle
   that verified its own files does not make the target good); DESCRIBE HISTORY is required before RESTORE;
   `target_version` comes from `metadata_log_entries` at COMMITTED (`commit_version`).

@@ -188,7 +188,7 @@ class TableRun:
                 store.cycle_event(self.ctx.table_id, cid, "FAILED", error=str(e)[:2000],
                                   target_snapshot_id=st.current_snapshot(self.svc.spark, self.ctx.target))
                 return "FAILED(re-MERGE verification)"
-            self._committed(cid, bp, res.target_snapshot_id, res.staged_rows, 0, parts=parts,
+            self._committed(cid, bp, res.target_snapshot_id, res.staged_rows, res.staged_bytes, parts=parts,
                             extra=json.loads(res.details()))
             return "re-MERGE -> " + self._validate_m(cid, bp, parts, merge, observed=res.observed,
                                                      snapshot=res.target_snapshot_id, staged=res.staged_snapshot_id)
@@ -196,7 +196,9 @@ class TableRun:
         if hit is None:
             store.cycle_event(self.ctx.table_id, cid, "FAILED", error="no_commit: no snapshot carries the batch tag")
             return "FAILED(no_commit)"
-        self._committed(cid, bp, hit["snapshot_id"], 0, 0, parts=parts)
+        summ = hit.get("summary") or {}
+        self._committed(cid, bp, hit["snapshot_id"], int(summ.get("added-records", 0) or 0),
+                        int(summ.get("added-files-size", 0) or 0), parts=parts)
         return "COMMITTED -> " + self._validate_m(cid, bp, parts, merge, observed=None, snapshot=hit["snapshot_id"])
 
     def _auto_restore(self) -> None:
@@ -367,7 +369,7 @@ class TableRun:
             if bp.method in MERGE_FAMILY:
                 res = self._merge(bp, merge, rows)
                 self.svc.hook("after_commit")
-                self._committed(cid, bp, res.target_snapshot_id, res.staged_rows, 0, parts=parts,
+                self._committed(cid, bp, res.target_snapshot_id, res.staged_rows, res.staged_bytes, parts=parts,
                                 extra=json.loads(res.details()))
                 self.svc.hook("after_committed_event")
                 return self._validate_m(cid, bp, parts, merge, observed=res.observed, snapshot=res.target_snapshot_id,
@@ -702,6 +704,57 @@ class TableRun:
                                "bytes": sum(p.bytes_to_send for p in ps)} for m, ps in plan.batches]
             out["dropped"] = plan.dropped
         return out
+
+    def historical_complete(self) -> bool:
+        s0, done = self._historical_state() if self.ctx.source_kind == "iceberg" else (None, None)
+        if self.ctx.source_kind != "iceberg":
+            return self.svc.store.watermark(self.ctx.table_id) is not None
+        return s0 is not None and done is True
+
+    def restart(self, *, truncate_target: bool) -> str:
+        """`h2mi load --restart`: start the historical load over (an expired S0 / watermark, INC-11, INI-12; a RESTORE
+        point beyond retention, VAL-11). Every cycle is voided and the target emptied as ddl-admin; without
+        `truncate_target` it refuses, because re-loading into a non-empty target would duplicate rows."""
+        if not truncate_target:
+            raise BlockedError(f"{self.ctx.table_id}: --restart re-loads from scratch; add --truncate-target to empty "
+                               "the target first (a reload into existing rows would duplicate them)")
+        if self.svc.ddl_runner is None:
+            raise BlockedError("--restart needs the ddl-admin runner")
+        store, ctx = self.svc.store, self.ctx
+        self.svc.fence()
+        names = ctx.names.on(self.svc.uc_catalog)
+        self.svc.ddl_runner.execute(f"DELETE FROM {names.target}")
+        self.svc.ddl_runner.execute(f"DELETE FROM {names.staging}")
+        live = sorted(c for c, s in store.cycles(ctx.table_id).items() if not s.voided)
+        if live:
+            store.cycle_event(ctx.table_id, live[0], "RESTORED", details="load --restart: target emptied")
+        self.svc.spark.sql(f"REFRESH TABLE {ctx.target}")
+        return f"voided cycles {live[0] if live else '-'}.. and emptied the target"
+
+    def l2_full(self, runner_name: str = "databricks"):
+        """L2-full (VAL-02, §8.8): per-partition count + hash_sum of the whole source (current state) against the
+        whole target on the warehouse; the cutover gate on a frozen source. Recorded as L2F validation events
+        against the latest cycle; does not change cycle statuses."""
+        spark, ctx, svc = self.svc.spark, self.ctx, self.svc
+        if ctx.source_kind == "hive":
+            src = spark.table(ctx.source).selectExpr(*ctx.projection)
+        else:
+            from ..inventory.iceberg_meta import snapshots, spark_sql
+
+            cur = snapshots(spark_sql(spark), ctx.source)[-1].snapshot_id
+            src = ia.read_snapshot(spark, ctx.source, cur).selectExpr(*ctx.projection)
+        view = f"h2mi_l2f_{abs(hash(ctx.table_id))}"
+        src.createOrReplaceTempView(view)
+        parts = ctx.partitioned_by
+        s_rows = spark.sql(fp.partition_fingerprints_sql(view, ctx.columns, parts)).collect()
+        names = ctx.names if runner_name == "onprem" else ctx.names.on(svc.uc_catalog)
+        t_rows = svc.runners[runner_name].execute(fp.partition_fingerprints_sql(names.target, ctx.columns, parts))
+        o = cmp.compare_partitions({r[0]: (int(r[1]), str(r[2])) for r in s_rows},
+                                   {r[0]: (int(r[1]), str(r[2])) for r in t_rows})
+        cid = max(svc.store.cycles(ctx.table_id) or [0])
+        cmp.record(svc.store, ctx.table_id, cid, cmp.L2F, {"partitions": str(len(s_rows))},
+                   {"partitions": str(len(t_rows))}, o, sample=json.dumps(o.mismatches[:20]))
+        return o
 
     # -------------------------------------------------------------------------------------------- entry
     def sync(self, *, backfill: list[str] = (), reconcile_only: bool = False) -> RunSummary:

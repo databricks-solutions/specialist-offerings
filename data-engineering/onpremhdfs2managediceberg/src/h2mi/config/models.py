@@ -81,6 +81,7 @@ class Defaults(BaseModel):
     l2_sample_partitions_per_cycle: int = 2
     replace_density_threshold: float = 0.25       # changed rows / rows in the touched partitions at which replace wins
     small_partition_bytes: int = 1 * GIB         # below this, partition replace beats a hash-diff regardless (INC-18)
+    staleness_sla_hours: float = 24              # NFR-01 / Q-03 default: daily cadence, 24 h SLA (dashboard + alert)
 
 
 class Audit(BaseModel):
