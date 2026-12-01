@@ -1,0 +1,13 @@
+.databricks/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+.venv/
+.DS_Store
+*.pem
+*.key
+.databrickscfg
+*credentials*
+governance_check.md
+.idea/

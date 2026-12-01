@@ -1,0 +1,9 @@
+resources:
+  volumes:
+    # Landing zone for file-based sources: the 12-month facts history export.
+    landing:
+      catalog_name: ${var.catalog}
+      schema_name: ${var.schema}
+      name: landing
+      volume_type: MANAGED
+      comment: Landing zone for file exports (facts history), read by etf_history with Auto Loader

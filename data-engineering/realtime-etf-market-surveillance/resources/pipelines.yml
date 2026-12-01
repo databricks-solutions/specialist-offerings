@@ -1,0 +1,82 @@
+resources:
+  pipelines:
+    # Hot path: two per-topic validated views -> one alerting flow -> ForEachBatch -> etf-alerts (< 10 s).
+    # Telemetry goes to Lakebase (etf_telemetry), synced to Delta by Lakebase CDF. Continuous; STOP after each session.
+    etf_hot:
+      name: etf_hot
+      catalog: ${var.catalog}
+      schema: ${var.schema}
+      serverless: true
+      continuous: true
+      channel: CURRENT
+      root_path: ../src
+      libraries:
+        - file:
+            path: ../src/pipelines/etf_hot.py
+      environment:
+        dependencies:
+          - confluent-kafka==2.6.1
+          - psycopg[binary]==3.2.3
+          - databricks-sdk>=0.81.0
+          - mlflow-skinny==3.8.1
+      configuration:
+        pipelines.trigger.interval: 1 second
+        spark.sql.session.timeZone: UTC
+        etf.secret_scope: ${var.secret_scope}
+        etf.eh_bootstrap: ${var.eh_bootstrap}
+        etf.lakebase_endpoint: ${var.lakebase_endpoint}
+        etf.lakebase_database: ${var.lakebase_database}
+        etf.serving_endpoint: ${var.serving_endpoint}
+        etf.model_name: ${var.model_name}
+        etf.master_table: ${var.catalog}.${var.schema}.etf_master
+        etf.max_offsets_prices: "16000"
+        etf.max_offsets_facts: "4000"
+        # Synthetic test harness only: lets etf_session schedule a hot-path gap (src/synthetic/fault_injection.py).
+        # Set to "false" (or remove) when running on real feeds.
+        etf.harness.fault_injection: ${var.fault_injection}
+      tags:
+        purpose: etf-surveillance
+
+    # Durable path: Bronze -> bitemporal Silver -> alert history (Iceberg-readable), DLQs, completeness. Not on the SLA.
+    etf_history:
+      name: etf_history
+      catalog: ${var.catalog}
+      schema: ${var.schema}
+      serverless: true
+      continuous: true
+      channel: CURRENT
+      root_path: ../src
+      libraries:
+        - file:
+            path: ../src/pipelines/etf_history.py
+      configuration:
+        pipelines.trigger.interval: 1 minute
+        spark.sql.session.timeZone: UTC
+        etf.secret_scope: ${var.secret_scope}
+        etf.eh_bootstrap: ${var.eh_bootstrap}
+        etf.namespace: ${var.catalog}.${var.schema}
+        etf.history_path: ${var.history_path}
+      tags:
+        purpose: etf-surveillance
+
+    # Gold enrichment (prices joined to the bitemporal facts, as known and as corrected). Triggered, refreshed by the
+    # etf_gold_refresh job on a schedule: nothing on the alerting or corrections path reads these tables. REPLACE WHERE
+    # tables: each refresh replaces only a rolling window of recent prices (see src/pipelines/etf_gold.py).
+    etf_gold:
+      name: etf_gold
+      catalog: ${var.catalog}
+      schema: ${var.schema}
+      serverless: true
+      continuous: false
+      channel: CURRENT
+      root_path: ../src
+      libraries:
+        - file:
+            path: ../src/pipelines/etf_gold.py
+      configuration:
+        spark.sql.session.timeZone: UTC
+        etf.namespace: ${var.catalog}.${var.schema}
+        etf.gold_known_window_min: ${var.gold_known_window_min}
+        etf.gold_corrected_window_min: ${var.gold_corrected_window_min}
+      tags:
+        purpose: etf-surveillance
