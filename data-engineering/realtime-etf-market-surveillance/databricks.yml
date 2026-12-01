@@ -1,0 +1,69 @@
+bundle:
+  name: etf_surveillance
+
+include:
+  - resources/*.yml
+
+# Real-time ETF market surveillance reference implementation (sample code).
+# Every environment-specific name is a variable below; override with --var name=value or in a target.
+# Workspace: pass --profile <your-cli-profile> (or set DATABRICKS_CONFIG_PROFILE); no host is pinned here.
+variables:
+  catalog:
+    description: Unity Catalog catalog for all Delta tables, the model and the landing volume
+    default: etf_surveillance
+  schema:
+    default: etf
+  secret_scope:
+    description: Secret scope with the Kafka connection strings (keys eh-etf-pipeline, eh-etf-producer)
+    default: etf-surveillance
+  eh_bootstrap:
+    description: Kafka bootstrap servers (Azure Event Hubs Kafka endpoint, host:9093)
+    default: ehns-etf-surveillance.servicebus.windows.net:9093
+  lakebase_project:
+    default: projects/etf-surveillance
+  lakebase_endpoint:
+    default: projects/etf-surveillance/branches/production/endpoints/primary
+  lakebase_database:
+    default: databricks_postgres
+  serving_endpoint:
+    description: One Model Serving endpoint for scoring (explain=false) and SHAP reason codes (explain=true)
+    default: etf-surveillance-scoring
+  model_name:
+    default: etf_surveillance.etf.etf_alert_model
+  warehouse_id:
+    description: SQL warehouse ID for the governance SQL task (required; no default)
+  history_path:
+    description: UC volume folder with the 12-month facts history files (synthetic harness)
+    default: /Volumes/etf_surveillance/etf/landing/facts_history
+  gold_refresh_cron:
+    description: Quartz cron for the etf_gold refresh job (the enrichment tables); default every 30 minutes
+    default: "0 0/30 * * * ?"
+  gold_refresh_pause:
+    description: PAUSED or UNPAUSED for the etf_gold schedule
+    default: PAUSED
+  gold_known_window_min:
+    description: Minutes of recently landed prices that each etf_gold refresh replaces in gold_enriched_events (as known)
+    default: "120"
+  gold_corrected_window_min:
+    description: Minutes of recently landed prices that each etf_gold refresh replaces in gold_enriched_events_corrected
+    default: "2880"
+  operations_pause:
+    description: PAUSED or UNPAUSED for the continuous etf_operations job (reconcile + context publisher on live feeds)
+    default: PAUSED
+  reconcile_every_s:
+    description: Seconds between etf_reconcile passes in etf_operations
+    default: "60"
+  fault_injection:
+    description: '"true" only for the synthetic benchmark (lets etf_session schedule a hot-path gap)'
+    default: "true"
+
+targets:
+  dev:
+    # Not `mode: development`: it forces pipelines to PAUSED and strips `continuous: true`.
+    default: true
+    presets:
+      name_prefix: "[dev] "
+      # Production pipeline mode: a transient failure in the continuous hot path retries by itself.
+      pipelines_development: false
+      tags:
+        purpose: etf-surveillance

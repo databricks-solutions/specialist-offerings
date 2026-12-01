@@ -1,0 +1,302 @@
+resources:
+  jobs:
+    etf_train:
+      name: etf_train
+      description: Train the expected-premium + anomaly model on clean simulated data, register @champion (explain param), write etf_master
+      tasks:
+        - task_key: train
+          environment_key: ml
+          spark_python_task:
+            python_file: ../src/jobs/train_model.py
+            parameters: ["--code_root=${workspace.file_path}/src", "--model_name=${var.model_name}", "--master_table=${var.catalog}.${var.schema}.etf_master",
+                         "--lakebase_endpoint=${var.lakebase_endpoint}", "--lakebase_database=${var.lakebase_database}"]
+      environments:
+        - environment_key: ml
+          spec:
+            environment_version: "4"
+            dependencies:
+              - mlflow-skinny==3.8.1
+              - xgboost==3.4.1
+              - scikit-learn==1.6.1
+              - shap==0.54.1
+              - psycopg[binary]==3.2.3
+              - databricks-sdk>=0.81.0
+
+    etf_endpoint:
+      name: etf_endpoint
+      description: Create/update the Model Serving endpoint for @champion (scores and SHAP via the explain param)
+      parameters:
+        - name: action
+          default: up
+        - name: scale_to_zero
+          default: "true"          # true between sessions; set false before a benchmark run
+      tasks:
+        - task_key: endpoint
+          environment_key: sdk
+          spark_python_task:
+            python_file: ../src/jobs/deploy_endpoint.py
+            parameters: ["--action={{job.parameters.action}}", "--scale_to_zero={{job.parameters.scale_to_zero}}",
+                         "--endpoint=${var.serving_endpoint}",
+                         "--model_name=${var.model_name}", "--catalog=${var.catalog}", "--schema=${var.schema}"]
+      environments:
+        - environment_key: sdk
+          spec:
+            environment_version: "4"
+            dependencies:
+              - databricks-sdk>=0.81.0
+              - mlflow-skinny==3.8.1
+
+    # One benchmark session on synthetic data, the whole cycle in one job: start both continuous pipelines, reset hot-path state (+ the
+    # scheduled hot-path gap), then the synthetic feed, the context publisher and etf_reconcile in parallel, then stop
+    # the pipelines and run the reports. Manual trigger, one run at a time.
+    etf_session:
+      name: etf_session
+      timeout_seconds: 10800
+      max_concurrent_runs: 1
+      queue:
+        enabled: true
+      parameters:
+        - name: duration_min
+          default: "15"
+        - name: burst_multiplier
+          default: "4"
+        - name: seed
+          default: "7"
+        - name: gap_at_min
+          default: "12"
+        - name: gap_s
+          default: "60"
+        - name: reconcile_every_s
+          default: "60"
+      tasks:
+        - task_key: start_pipelines
+          environment_key: lb
+          spark_python_task:
+            python_file: ../src/jobs/pipeline_control.py
+            parameters: ["--action=start", "--hot_id=${resources.pipelines.etf_hot.id}",
+                         "--history_id=${resources.pipelines.etf_history.id}", "--ns=${var.catalog}.${var.schema}"]
+        - task_key: reset_state
+          depends_on: [{task_key: start_pipelines}]
+          environment_key: lb
+          spark_python_task:
+            python_file: ../src/synthetic/reset_state.py
+            parameters: ["--lakebase_endpoint=${var.lakebase_endpoint}", "--lakebase_database=${var.lakebase_database}",
+                         "--gap_at_min={{job.parameters.gap_at_min}}", "--gap_s={{job.parameters.gap_s}}"]
+        - task_key: produce
+          depends_on: [{task_key: reset_state}]
+          environment_key: producer
+          spark_python_task:
+            python_file: ../src/synthetic/produce_etf.py
+            parameters: ["--code_root=${workspace.file_path}/src", "--duration_min={{job.parameters.duration_min}}",
+                         "--burst_multiplier={{job.parameters.burst_multiplier}}", "--seed={{job.parameters.seed}}",
+                         "--secret_scope=${var.secret_scope}", "--bootstrap=${var.eh_bootstrap}",
+                         "--namespace=${var.catalog}.${var.schema}"]
+        - task_key: publish_context
+          depends_on: [{task_key: reset_state}]
+          environment_key: lb
+          spark_python_task:
+            python_file: ../src/jobs/publish_context.py
+            parameters: ["--code_root=${workspace.file_path}/src", "--duration_min={{job.parameters.duration_min}}", "--every_s=300",
+                         "--ns=${var.catalog}.${var.schema}",
+                         "--lakebase_endpoint=${var.lakebase_endpoint}", "--lakebase_database=${var.lakebase_database}"]
+        - task_key: reconcile
+          depends_on: [{task_key: reset_state}]
+          environment_key: reconcile
+          spark_python_task:
+            python_file: ../src/synthetic/reconcile_session.py
+            parameters: ["--code_root=${workspace.file_path}/src", "--ns=${var.catalog}.${var.schema}",
+                         "--model_name=${var.model_name}", "--serving_endpoint=${var.serving_endpoint}",
+                         "--lakebase_endpoint=${var.lakebase_endpoint}", "--lakebase_database=${var.lakebase_database}",
+                         "--secret_scope=${var.secret_scope}", "--eh_bootstrap=${var.eh_bootstrap}",
+                         "--duration_min={{job.parameters.duration_min}}", "--every_s={{job.parameters.reconcile_every_s}}"]
+        - task_key: stop_pipelines
+          depends_on: [{task_key: produce}, {task_key: publish_context}, {task_key: reconcile}]
+          run_if: ALL_DONE
+          environment_key: lb
+          spark_python_task:
+            python_file: ../src/jobs/pipeline_control.py
+            parameters: ["--action=stop", "--hot_id=${resources.pipelines.etf_hot.id}",
+                         "--history_id=${resources.pipelines.etf_history.id}", "--ns=${var.catalog}.${var.schema}"]
+        - task_key: refresh_gold
+          depends_on: [{task_key: stop_pipelines}]
+          run_if: ALL_DONE
+          environment_key: lb
+          spark_python_task:
+            python_file: ../src/jobs/gold_refresh.py
+            parameters: ["--pipeline_id=${resources.pipelines.etf_gold.id}", "--ns=${var.catalog}.${var.schema}",
+                         "--known_window_min=${var.gold_known_window_min}",
+                         "--corrected_window_min=${var.gold_corrected_window_min}"]
+        - task_key: reports
+          depends_on: [{task_key: refresh_gold}]
+          run_if: ALL_DONE
+          environment_key: lb
+          spark_python_task:
+            python_file: ../tools/reports/session_report.py
+            parameters: ["--reports_dir=${workspace.file_path}/tools/reports"]
+      environments:
+        - environment_key: producer
+          spec:
+            environment_version: "4"
+            dependencies:
+              - confluent-kafka==2.6.1
+              - numpy
+        - environment_key: lb
+          spec:
+            environment_version: "4"
+            dependencies:
+              - psycopg[binary]==3.2.3
+              - databricks-sdk>=0.81.0
+        - environment_key: reconcile
+          spec:
+            environment_version: "4"
+            dependencies:
+              - confluent-kafka==2.6.1
+              - psycopg[binary]==3.2.3
+              - databricks-sdk>=0.81.0
+              - mlflow-skinny==3.8.1
+
+    # Twelve months of synthetic facts history as files in the landing volume. Run once, before the first session;
+    # a month whose file and manifest exist is skipped, so a rerun adds nothing.
+    etf_history_load:
+      name: etf_history_load
+      tasks:
+        - task_key: generate_history
+          environment_key: gen
+          spark_python_task:
+            python_file: ../src/synthetic/generate_history.py
+            parameters: ["--code_root=${workspace.file_path}/src", "--out=${var.history_path}",
+                         "--ground_truth_table=${var.catalog}.${var.schema}.etf_history_faults"]
+      environments:
+        - environment_key: gen
+          spec:
+            environment_version: "4"
+            dependencies:
+              - numpy
+
+    # On-demand etf_reconcile pass over the latest benchmark session (synthetic harness), e.g. a rerun to check
+    # idempotency. On live feeds, etf_operations runs reconcile continuously.
+    etf_reconcile:
+      name: etf_reconcile
+      parameters:
+        - name: recheck_unchanged
+          default: "false"
+      tasks:
+        - task_key: reconcile
+          environment_key: reconcile
+          spark_python_task:
+            python_file: ../src/synthetic/reconcile_session.py
+            parameters: ["--code_root=${workspace.file_path}/src", "--ns=${var.catalog}.${var.schema}",
+                         "--model_name=${var.model_name}", "--serving_endpoint=${var.serving_endpoint}",
+                         "--lakebase_endpoint=${var.lakebase_endpoint}", "--lakebase_database=${var.lakebase_database}",
+                         "--secret_scope=${var.secret_scope}", "--eh_bootstrap=${var.eh_bootstrap}",
+                         "--duration_min=0", "--final_wait_s=0", "--recheck_unchanged={{job.parameters.recheck_unchanged}}"]
+      environments:
+        - environment_key: reconcile
+          spec:
+            environment_version: "4"
+            dependencies:
+              - confluent-kafka==2.6.1
+              - psycopg[binary]==3.2.3
+              - databricks-sdk>=0.81.0
+              - mlflow-skinny==3.8.1
+
+    # Steady-state operation on live feeds: etf_reconcile (corrections, every reconcile_every_s) and the context
+    # publisher (every 5 min), each looping for an hour; the continuous job restarts them. Start it after etf_hot and
+    # etf_history are running. Paused by default (variable operations_pause).
+    etf_operations:
+      name: etf_operations
+      max_concurrent_runs: 1
+      continuous:
+        pause_status: ${var.operations_pause}
+      tasks:
+        - task_key: reconcile
+          environment_key: reconcile
+          spark_python_task:
+            python_file: ../src/jobs/reconcile.py
+            parameters: ["--code_root=${workspace.file_path}/src", "--ns=${var.catalog}.${var.schema}",
+                         "--model_name=${var.model_name}", "--serving_endpoint=${var.serving_endpoint}",
+                         "--lakebase_endpoint=${var.lakebase_endpoint}", "--lakebase_database=${var.lakebase_database}",
+                         "--secret_scope=${var.secret_scope}", "--eh_bootstrap=${var.eh_bootstrap}",
+                         "--duration_min=60", "--every_s=${var.reconcile_every_s}", "--final_wait_s=0"]
+        - task_key: publish_context
+          environment_key: lb
+          spark_python_task:
+            python_file: ../src/jobs/publish_context.py
+            parameters: ["--code_root=${workspace.file_path}/src", "--duration_min=60", "--every_s=300",
+                         "--ns=${var.catalog}.${var.schema}",
+                         "--lakebase_endpoint=${var.lakebase_endpoint}", "--lakebase_database=${var.lakebase_database}"]
+      environments:
+        - environment_key: lb
+          spec:
+            environment_version: "4"
+            dependencies:
+              - psycopg[binary]==3.2.3
+              - databricks-sdk>=0.81.0
+        - environment_key: reconcile
+          spec:
+            environment_version: "4"
+            dependencies:
+              - confluent-kafka==2.6.1
+              - psycopg[binary]==3.2.3
+              - databricks-sdk>=0.81.0
+              - mlflow-skinny==3.8.1
+
+    # Scheduled refresh of the Gold enrichment tables (etf_gold), with automatic catch-up after a gap
+    # (src/jobs/gold_refresh.py). Schedule and pause status are bundle variables.
+    etf_gold_refresh:
+      name: etf_gold_refresh
+      max_concurrent_runs: 1
+      schedule:
+        quartz_cron_expression: ${var.gold_refresh_cron}
+        timezone_id: UTC
+        pause_status: ${var.gold_refresh_pause}
+      tasks:
+        - task_key: refresh
+          environment_key: sdk
+          spark_python_task:
+            python_file: ../src/jobs/gold_refresh.py
+            parameters: ["--pipeline_id=${resources.pipelines.etf_gold.id}", "--ns=${var.catalog}.${var.schema}",
+                         "--known_window_min=${var.gold_known_window_min}",
+                         "--corrected_window_min=${var.gold_corrected_window_min}"]
+      environments:
+        - environment_key: sdk
+          spec:
+            environment_version: "4"
+            dependencies:
+              - databricks-sdk>=0.81.0
+
+    etf_corrections_impact:
+      name: etf_corrections_impact
+      description: Read-only cross-check. Recompute decisions with facts as known vs as corrected; write etf_corrections_impact
+      parameters:
+        - name: from_ts
+          default: ""
+        - name: to_ts
+          default: ""
+      tasks:
+        - task_key: impact
+          environment_key: sdk
+          spark_python_task:
+            python_file: ../src/jobs/corrections_impact.py
+            parameters: ["--code_root=${workspace.file_path}/src", "--from_ts={{job.parameters.from_ts}}", "--to_ts={{job.parameters.to_ts}}",
+                         "--ns=${var.catalog}.${var.schema}", "--model_name=${var.model_name}",
+                         "--serving_endpoint=${var.serving_endpoint}",
+                         "--lakebase_endpoint=${var.lakebase_endpoint}", "--lakebase_database=${var.lakebase_database}"]
+      environments:
+        - environment_key: sdk
+          spec:
+            environment_version: "4"
+            dependencies:
+              - psycopg[binary]==3.2.3
+              - databricks-sdk>=0.81.0
+              - mlflow-skinny==3.8.1
+
+    # Unity Catalog governance: entitlements, policy functions, governed views, comments, tags. Idempotent.
+    etf_governance:
+      name: etf_governance
+      tasks:
+        - task_key: governance
+          sql_task:
+            warehouse_id: ${var.warehouse_id}
+            file:
+              path: ../src/governance/governance.sql

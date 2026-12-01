@@ -12,6 +12,15 @@ assets:
     is_customer_facing: false
     maintained_by: nouran.younis@databricks.com
     tags: [ssa-offering, data-engineering, lakeflow, migration, lakeflow-jobs, lakeflow-pipelines, lakeflow-connect, serverless, unity-catalog, fins]
+  - external_ref: ssa-offering-realtime-etf-market-surveillance
+    name: "SSA | Real-Time ETF Market Surveillance | AMER | FINS"
+    asset_type: docs
+    resource_url: https://github.com/databricks-solutions/specialist-offerings/tree/main/data-engineering/realtime-etf-market-surveillance
+    description: "Score every ETF price within seconds, explain each alert, and correct alerts automatically when reference data is restated or arrives late"
+    quality_level: gold
+    is_customer_facing: false
+    maintained_by: alex.nastetsky@databricks.com
+    tags: [ssa-offering, data-engineering, streaming, lakeflow-pipelines, structured-streaming, kafka, lakebase, model-serving, mlflow, unity-catalog, bitemporal, market-surveillance, capital-markets, fins]
   - external_ref: ssa-offering-uc-design-blueprint
     name: "SSA | UC Design Blueprint | Global"
     asset_type: docs

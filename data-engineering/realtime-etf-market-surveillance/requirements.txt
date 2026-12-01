@@ -1,0 +1,14 @@
+# Runtime dependencies (pinned in resources/pipelines.yml and resources/jobs.yml environments)
+confluent-kafka==2.6.1
+psycopg[binary]==3.2.3
+databricks-sdk>=0.81.0
+mlflow-skinny==3.8.1
+xgboost==3.4.1
+scikit-learn==1.6.1
+shap==0.54.1
+numpy
+pandas
+joblib
+# Local tests (tests/)
+pytest
+pyspark

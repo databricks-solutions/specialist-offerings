@@ -113,3 +113,15 @@ Databricks support doesn't cover this content. For questions or bugs, please ope
 
 | library                                | description             | license    | source                                              |
 |----------------------------------------|-------------------------|------------|-----------------------------------------------------|
+| confluent-kafka                        | Kafka producer (librdkafka) | Apache-2.0 | https://github.com/confluentinc/confluent-kafka-python |
+| databricks-sdk                         | Databricks SDK for Python | Apache-2.0 | https://github.com/databricks/databricks-sdk-py     |
+| joblib                                 | Model artifact serialization | BSD-3-Clause | https://github.com/joblib/joblib                    |
+| mlflow                                 | Model tracking, registry and pyfunc | Apache-2.0 | https://github.com/mlflow/mlflow                    |
+| numpy                                  | Numerical computing     | BSD-3-Clause | https://github.com/numpy/numpy                      |
+| pandas                                 | Dataframes              | BSD-3-Clause | https://github.com/pandas-dev/pandas                |
+| psycopg                                | PostgreSQL (Lakebase) driver | LGPL-3.0   | https://github.com/psycopg/psycopg                  |
+| pyspark                                | Apache Spark Python API (local tests) | Apache-2.0 | https://github.com/apache/spark                     |
+| pytest                                 | Test framework          | MIT        | https://github.com/pytest-dev/pytest                |
+| scikit-learn                           | Isolation Forest anomaly model | BSD-3-Clause | https://github.com/scikit-learn/scikit-learn        |
+| shap                                   | Model explanations (SHAP) | MIT        | https://github.com/shap/shap                        |
+| xgboost                                | Gradient-boosted regression | Apache-2.0 | https://github.com/dmlc/xgboost                     |
