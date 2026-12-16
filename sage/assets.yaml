@@ -3,6 +3,15 @@
 version: 1
 domain: ssa-offerings
 assets:
+  - external_ref: ssa-offering-ingestion-workbench
+    name: "SSA | Ingestion Workbench | AMER | FINS"
+    asset_type: docs
+    resource_url: https://github.com/databricks-solutions/specialist-offerings/tree/main/data-engineering/ingestion-workbench
+    description: "Make it simple and fast to move relational database tables to Databricks, and keep them current"
+    quality_level: gold
+    is_customer_facing: false
+    maintained_by: chris.koester@databricks.com
+    tags: [ssa-offering, data-engineering, ingestion, sql-server, oracle, postgresql, mysql, change-tracking, multi-tenant, lakeflow-jobs, lakebase, databricks-apps, delta-lake, unity-catalog, fins]
   - external_ref: ssa-offering-lakeflow-migration-design-blueprint
     name: "SSA | Lakeflow Migration Design Blueprint | AMER | FINS"
     asset_type: docs
